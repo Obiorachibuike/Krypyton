@@ -2,7 +2,9 @@
 
 Milestones are ordered by dependency, not by visibility. A milestone
 is "done" only when its feature works through check → run/compile →
-native execution with tests, per IMPLEMENTATION-STATUS.md.
+native execution with tests, per IMPLEMENTATION-STATUS.md. For the
+vision, ecosystem products, and version themes behind this list,
+see [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md).
 
 1. **Foundation** — ✅ v0.2: source extracted from the v0.1 zip,
    rename to Krypton with compatibility, CI-friendly build/test.

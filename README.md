@@ -110,6 +110,7 @@ that, again additively.
 
 ## Documentation
 
+- [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md) — vision, architecture, and ecosystem roadmap (start here)
 - [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·
