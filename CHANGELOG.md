@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.0 — 2026-12-31
+
+The complete-language milestone's first shipped piece: fixed-size
+arrays through every backend. Additive over 0.3.0 — v0.3 programs
+keep their meaning.
+
+- **Fixed-size arrays `[T; N]`**: array types in annotations,
+  parameters, returns, and struct fields; array literals
+  `[a, b, c]` (single element type, KRY3004; empty literal KRY3031);
+  indexing `arr[i]` with `i64` indices (KRY3002/KRY3004); element
+  assignment, field access on elements, and `&`/`&mut` borrows of
+  elements as places. Lengths must satisfy `1 ≤ N ≤ 1000000` with a
+  non-`void` element type (KRY3031), and recursive-through-array
+  structs are rejected as infinitely sized (KRY3020). Arrays nest
+  (`[[i64; 2]; 2]`). `len(array)` returns the fixed length.
+- **Bounds checking everywhere**: every indexing operation is
+  checked — KRY5006 in the interpreter, an abort natively (C prints
+  `Krypton runtime error: array index out of bounds` and calls
+  `abort()`; LLVM branches to `call void @abort()`). Documented as
+  the one mechanism divergence in BACKENDS.md.
+- **Ownership**: arrays are Copy iff their element type is Copy;
+  whole arrays move/copy as values; moving a non-Copy element out
+  of an array is KRY4011 (same rule as struct fields).
+- **Backends**: the interpreter stores arrays as typed element
+  lists with reference containers for element borrows; LLVM lowers
+  `[T; N]` to `[N x T]` with bounds-checked GEPs; C wraps arrays in
+  generated `kr_arr_<elem>_<N>` structs (emitted in dependency
+  order) so they pass/return by value instead of decaying. The
+  formatter round-trips the new syntax. `make()[i]` / `make().x[i]`
+  call-result postfix chains now parse in any order (parser fix).
+- **Tests/docs**: `tests/arrays.test.cjs` (21 tests: all-engine
+  conformance, IR/C shape, rejections, native abort),
+  `examples/arrays.kr`, and spec/error-code updates (KRY3031,
+  KRY5006).
+- **Explicitly not in 0.4.0 yet** (queued behind arrays, do not
+  assume them): generics, user error handling (`Result`-style),
+  length-aware strings, and the typed-IR (KIR) refactor.
+
 ## 0.3.0 — 2026-12-31
 
 The ownership/borrowing release: Krypton now rejects unsafe memory

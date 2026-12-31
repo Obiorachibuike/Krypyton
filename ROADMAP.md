@@ -11,7 +11,9 @@ native execution with tests, per IMPLEMENTATION-STATUS.md.
    diagnostics per run), unicode identifiers.
 3. **Types/modules/generics** — 🔶 v0.3: structs/enums/`match`,
    references, `chan<T>`/`task` types, and file modules (`import`).
-   Next: generics over functions/types.
+   v0.4: fixed-size arrays `[T; N]` (literals, checked indexing,
+   bounds checks in all engines). Next: generics over
+   functions/types, then error-handling types.
 4. **Ownership/borrowing** — 🔶 v0.3: full move checking plus
    `&`/`&mut` borrowing with non-lexical regions and KRY4xxx
    rejections; spawn transfer rules (no cross-thread references).
@@ -30,9 +32,10 @@ native execution with tests, per IMPLEMENTATION-STATUS.md.
    TS side (`emit-cranelift`); Rust helper is still a marker-checking
    scaffold (KRY9001). Blocked on a Rust toolchain environment.
 8. **Runtime/standard library** — 🔶 built-ins + SHA-256, real
-   minimal/standard profiles, channels. Next: byte buffers,
-   collections, io/fs/path/process/time modules behind a documented
-   runtime ABI.
+   minimal/standard profiles, channels, fixed-size arrays (v0.4).
+   Next: dynamic collections (vectors/maps), byte buffers,
+   io/fs/path/process/time modules behind a documented runtime ABI;
+   length-aware strings.
 9. **Package manager/tooling** — 🔶 v0.3: manifest + lockfile +
    local-path `add`/`remove`/`update`/`audit`. Next: reproducible
    builds; registries/publishing last.

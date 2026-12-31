@@ -1,6 +1,6 @@
-# Ownership and borrowing (v0.3)
+# Ownership and borrowing (v0.4)
 
-This document describes exactly what the v0.3 checker enforces. The
+This document describes exactly what the v0.4 checker enforces. The
 borrowing engine is the reason compile-time rejection of unsafe
 memory operations is possible at all: the checker proves the rules
 below over the checked AST (with non-lexical borrow regions) before
@@ -10,15 +10,25 @@ guarantees — see the limitations at the end.
 ## Ownership (moves)
 
 - **Copy types**: `i64`, `f64`, `bool`, enums, shared references
-  (`&T`), and structs whose fields are all (recursively) Copy. Using
+  (`&T`), structs whose fields are all (recursively) Copy, and
+  arrays `[T; N]` whose element type is Copy. Using
   a Copy value copies it; the source remains usable.
-- **Move-only types**: `string`, `&mut T`, `chan<T>`, `task`, and
-  structs with any move-only field. The following *move* the value
+- **Move-only types**: `string`, `&mut T`, `chan<T>`, `task`,
+  structs with any move-only field, and arrays with a move-only
+  element type. The following *move* the value
   and invalidate the source variable — storing it in a new variable
   (`let t = s;`), passing it by value to a function, returning it,
   assigning it (`x = s;`), or storing it in a struct literal. Any
   later use of a moved variable is **KRY4001** ("use of moved
   value") with the location of the use.
+- **Arrays**: whole arrays move/copy as values like structs.
+  Elements are places: `arr[i] = v`, `arr[i].field`, and
+  `&mut arr[i]` behave like the corresponding field accesses for
+  borrowing and assignment. Copy elements copy out
+  (`let x = arr[i];` keeps `arr` usable); moving a non-Copy element
+  out of an array is rejected (**KRY4011**, same rule as fields) —
+  move the whole array or borrow the element instead. Array
+  elements in literals move into the literal like struct fields.
 - **Reinitialisation**: assigning to a moved variable (`s = "b";`)
   makes it usable again (whole-variable assignment).
 - **const**: `const` variables reject all assignment forms
@@ -132,14 +142,14 @@ say *s + *m;
   argument to `spawn` is **KRY4014**. There are no globals, so the
   only shared objects between tasks are channels (internally
   synchronized queues) — unsynchronized shared mutable access has
-  no syntax in safe v0.3 code.
+  no syntax in safe v0.4 code.
 - `join(t)` consumes the task handle (a second `join` is KRY4001).
 - In the interpreter the tasks are cooperatively scheduled and a
   deadlocked program is reported (KRY5005) rather than hanging;
   in native builds tasks are OS threads and a deadlocked program
   blocks. Scheduling order is unspecified either way.
 
-## Not yet implemented (explicit limits of v0.3)
+## Not yet implemented (explicit limits of v0.4)
 
 - **Deterministic destruction**: native backends do not free string
   storage, channels, or spawn argument packs. Values point at
@@ -153,10 +163,12 @@ say *s + *m;
   call references) is the escape check.
 - **Generics** and traits: borrowed types are monomorphic.
 
-## Safety story as of v0.3 (precise version)
+## Safety story as of v0.4 (precise version)
 
 What the language *cannot express* is as important as what the
-checker proves: there are no raw pointers, no indexing, no manual
+checker proves: there are no raw pointers, no unchecked indexing
+(array access is bounds-checked at run time — KRY5006 in the
+interpreter, an abort natively), no manual
 allocation/free, no `unsafe`, and no way to manufacture a reference
 except by borrowing a place the checker can see. Consequently
 buffer overflows, use-after-free, double-free, and dangling

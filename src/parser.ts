@@ -89,6 +89,14 @@ export class Parser {
     if (this.match("amp")) {
       prefix = this.match("mut") ? "&mut " : "&";
     }
+    if (this.match("leftBrack")) {
+      const elem = this.typeRef();
+      this.consume("semicolon", "Expected ';' between array element type and length");
+      const lenTok = this.consume("number", "Expected an integer array length (for example [i64; 4])");
+      if (!/^\d+$/.test(lenTok.lexeme)) this.fail(lenTok, "Array length must be a decimal integer literal");
+      this.consume("rightBrack", "Expected ']' after array type");
+      return { name: `${prefix}[${elem.name}; ${lenTok.lexeme}]`, line: start.line, column: start.column };
+    }
     const tok = this.consume("identifier", "Expected a type name");
     // Channel type: chan<elem>. The element name is kept in written
     // form; the checker restricts it to i64/f64/bool in v0.3.
@@ -225,10 +233,19 @@ export class Parser {
     } else {
       expr = this.primary();
     }
-    while (this.match("dot")) {
-      const dot = this.previous();
-      const name = this.consume("identifier", "Expected a field name after '.'");
-      expr = { kind: "field", object: expr, name: name.lexeme, line: dot.line, column: dot.column };
+    for (;;) {
+      if (this.match("dot")) {
+        const dot = this.previous();
+        const name = this.consume("identifier", "Expected a field name after '.'");
+        expr = { kind: "field", object: expr, name: name.lexeme, line: dot.line, column: dot.column };
+      } else if (this.match("leftBrack")) {
+        const brack = this.previous();
+        const index = this.expression();
+        this.consume("rightBrack", "Expected ']' after array index");
+        expr = { kind: "index", object: expr, index, line: brack.line, column: brack.column };
+      } else {
+        break;
+      }
     }
     return expr;
   }
@@ -328,20 +345,32 @@ export class Parser {
 
   private postfix(): Expr {
     let expr = this.primary();
-    while (this.match("dot")) {
-      const dot = this.previous();
-      const name = this.consume("identifier", "Expected a field or variant name after '.'");
-      expr = { kind: "field", object: expr, name: name.lexeme, line: dot.line, column: dot.column };
-    }
-    if (this.check("leftParen")) {
-      if (expr.kind !== "variable") this.fail(this.peek(), "Only a named function can be called in Krypton v0.3");
-      this.advance();
-      const args: Expr[] = [];
-      if (!this.check("rightParen")) {
-        do { args.push(this.expression()); } while (this.match("comma"));
+    for (;;) {
+      if (this.match("dot")) {
+        const dot = this.previous();
+        const name = this.consume("identifier", "Expected a field or variant name after '.'");
+        expr = { kind: "field", object: expr, name: name.lexeme, line: dot.line, column: dot.column };
+        continue;
       }
-      this.consume("rightParen", "Expected ')' after call arguments");
-      return { kind: "call", callee: expr.name, args, line: expr.line, column: expr.column };
+      if (this.match("leftBrack")) {
+        const open = this.previous();
+        const index = this.expression();
+        this.consume("rightBrack", "Expected ']' after array index");
+        expr = { kind: "index", object: expr, index, line: open.line, column: open.column };
+        continue;
+      }
+      if (this.check("leftParen")) {
+        if (expr.kind !== "variable") this.fail(this.peek(), "Only a named function can be called in Krypton v0.4");
+        this.advance();
+        const args: Expr[] = [];
+        if (!this.check("rightParen")) {
+          do { args.push(this.expression()); } while (this.match("comma"));
+        }
+        this.consume("rightParen", "Expected ')' after call arguments");
+        expr = { kind: "call", callee: expr.name, args, line: expr.line, column: expr.column };
+        continue;
+      }
+      break;
     }
     return expr;
   }
@@ -357,6 +386,15 @@ export class Parser {
     if (this.match("string")) { const t = this.previous(); return { kind: "string", value: t.lexeme, line: t.line, column: t.column }; }
     if (this.match("true")) { const t = this.previous(); return { kind: "bool", value: true, line: t.line, column: t.column }; }
     if (this.match("false")) { const t = this.previous(); return { kind: "bool", value: false, line: t.line, column: t.column }; }
+    if (this.match("leftBrack")) {
+      const open = this.previous();
+      const elements: Expr[] = [];
+      if (!this.check("rightBrack")) {
+        do { elements.push(this.expression()); } while (this.match("comma"));
+      }
+      this.consume("rightBrack", "Expected ']' after array literal elements");
+      return { kind: "arrayLiteral", elements, line: open.line, column: open.column };
+    }
     if (this.match("spawn")) {
       const t = this.previous();
       const nameTok = this.consume("identifier", "Expected a function name after 'spawn' (for example: spawn worker(chan))");

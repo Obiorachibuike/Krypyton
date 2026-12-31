@@ -13,7 +13,7 @@ and references with the package manager.
 | Built-in | Signature | Semantics | Notes |
 |---|---|---|---|
 | `say` | statement | print value + newline | keyword, not a function. Strings are printed with a `%s` format in native code, never as the format string. |
-| `len` | `len(string) -> i64` | byte length (UTF-8 bytes, matching C `strlen`) | borrows its argument |
+| `len` | `len(string) -> i64`, `len([T; N]) -> i64` | string byte length (UTF-8 bytes, matching C `strlen`); for arrays the fixed length `N` (compile-time constant) | borrows its argument (arrays through references too) |
 | `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; **standard profile only** (KRY3101 in minimal); result is a runtime allocation that is not freed (documented leak per call) |
 | `abs` | `abs(i64)->i64`, `abs(f64)->f64` | absolute value | `abs` of the most-negative i64 wraps natively |
 | `min`, `max` | two args of the same numeric type | smaller/larger argument; arguments evaluated once | same-type requirement is enforced (KRY3004) |

@@ -92,6 +92,22 @@ export function underlyingType(t: ResolvedType): ResolvedType {
   }
 }
 
+/** Element type of a resolved array type `arr:<elem>:<len>` (elem may itself contain `:`). */
+export function arrayElemType(t: ResolvedType): ResolvedType {
+  const rest = t.slice(4);
+  return rest.slice(0, rest.lastIndexOf(":"));
+}
+
+/** Fixed length of a resolved array type `arr:<elem>:<len>`. */
+export function arrayLenOf(t: ResolvedType): number {
+  const rest = t.slice(4);
+  return Number(rest.slice(rest.lastIndexOf(":") + 1));
+}
+
+export function isArrayType(t: ResolvedType): boolean {
+  return underlyingType(t).startsWith("arr:");
+}
+
 export function isReferenceType(t: ResolvedType): boolean {
   return refInfo(t) !== null;
 }
@@ -119,6 +135,7 @@ export function typeDisplay(t: ResolvedType): string {
   if (t.startsWith("struct:")) return t.slice(7);
   if (t.startsWith("enum:")) return t.slice(5);
   if (t.startsWith("chan:")) return `chan<${t.slice(5)}>`;
+  if (t.startsWith("arr:")) return `[${typeDisplay(arrayElemType(t))}; ${arrayLenOf(t)}]`;
   return t;
 }
 
@@ -248,17 +265,22 @@ class Checker {
     }
     // Reject by-value recursive structs (infinite size).
     const state = new Map<string, "visiting" | "done">();
+    const structsIn = (t: ResolvedType): string[] => {
+      const u = underlyingType(t);
+      if (u.startsWith("struct:")) return [u.slice(7)];
+      if (u.startsWith("arr:")) return structsIn(arrayElemType(u));
+      return [];
+    };
     const visit = (name: string): void => {
       state.set(name, "visiting");
       for (const f of this.structs.get(name)!.fields) {
-        const u = underlyingType(f.type);
-        if (!u.startsWith("struct:")) continue;
-        const inner = u.slice(7);
-        if (state.get(inner) === "visiting") {
-          const decl = this.structs.get(name)!.decl;
-          err(`Struct '${name}' recursively contains itself by value`, decl.line, decl.column, "KRY3020");
+        for (const inner of structsIn(f.type)) {
+          if (state.get(inner) === "visiting") {
+            const decl = this.structs.get(name)!.decl;
+            err(`Struct '${name}' recursively contains itself by value`, decl.line, decl.column, "KRY3020");
+          }
+          if (!state.has(inner)) visit(inner);
         }
-        if (!state.has(inner)) visit(inner);
       }
       state.set(name, "done");
     };
@@ -275,8 +297,22 @@ class Checker {
       return "number";
     }
     let resolvedBase: ResolvedType;
+    const arrMatch = /^\[(.+);\s*(\d+)\]$/.exec(base);
     const chanMatch = /^chan<(.+)>$/.exec(base);
-    if (chanMatch) {
+    if (arrMatch) {
+      const len = Number(arrMatch[2]);
+      if (!Number.isSafeInteger(len) || len > 1000000) {
+        err(`Array length '${arrMatch[2]}' is out of range (maximum 1000000)`, ref.line, ref.column, "KRY3031");
+      }
+      if (len < 1) {
+        err(`Array length must be at least 1, got ${len}`, ref.line, ref.column, "KRY3031");
+      }
+      const elem = this.resolveType({ name: arrMatch[1].trim(), line: ref.line, column: ref.column }, context);
+      if (elem === "void") {
+        err(`Array element type cannot be void`, ref.line, ref.column, "KRY3031");
+      }
+      resolvedBase = `arr:${elem}:${len}`;
+    } else if (chanMatch) {
       const elem = chanMatch[1];
       if (elem !== "i64" && elem !== "f64" && elem !== "bool") {
         err(`Channel element type must be i64, f64 or bool in v0.3, got '${elem}'`, ref.line, ref.column, "KRY3029");
@@ -322,6 +358,7 @@ class Checker {
     if (t.startsWith("enum:")) return true;
     if (t.startsWith("&mut ")) return false;
     if (t.startsWith("&")) return true;
+    if (t.startsWith("arr:")) return this.isCopyType(arrayElemType(t), seen);
     if (t.startsWith("struct:")) {
       const name = t.slice(7);
       if (seen.has(name)) return false;
@@ -403,6 +440,8 @@ class Checker {
         case "binary": walkExpr(expr.left, seq); walkExpr(expr.right, seq); return;
         case "call": for (const a of expr.args) walkExpr(a, seq); return;
         case "spawn": for (const a of expr.args) walkExpr(a, seq); return;
+        case "index": walkExpr(expr.object, seq); walkExpr(expr.index, seq); return;
+        case "arrayLiteral": for (const e of expr.elements) walkExpr(e, seq); return;
         case "structLiteral": for (const f of expr.fields) walkExpr(f.value, seq); return;
         default: return;
       }
@@ -735,6 +774,16 @@ class Checker {
         if (!field) err(`Struct ${info.name} has no field '${expr.name}'`, expr.line, expr.column, "KRY3022");
         return { type: field.type, rootSym: parent.rootSym, access: parent.access };
       }
+      case "index": {
+        const parent = this.placeInfo(expr.object, unknownCode);
+        const under = underlyingType(parent.type);
+        if (!under.startsWith("arr:")) {
+          err(`Indexing a value of type ${typeDisplay(parent.type)}, which is not an array`, expr.line, expr.column, "KRY3002");
+        }
+        const idxType = this.infer(expr.index, false);
+        if (idxType !== "i64") err(`Array index must be i64, got ${typeDisplay(idxType)}`, expr.index.line, expr.index.column, "KRY3004");
+        return { type: arrayElemType(under), rootSym: parent.rootSym, access: parent.access };
+      }
       case "unary": {
         if (expr.operator !== "*") err("Invalid assignment or borrow target", expr.line, expr.column, "KRY4013");
         const operandPlace = expr.operand.kind === "variable" || expr.operand.kind === "field" || expr.operand.kind === "unary"
@@ -848,6 +897,8 @@ class Checker {
       case "unary": return this.inferUnary(expr, moveRoot);
       case "binary": return { type: this.inferBinary(expr), borrows: [] };
       case "call": return this.inferCall(expr);
+      case "index": return this.inferIndex(expr, moveRoot);
+      case "arrayLiteral": return this.inferArrayLiteral(expr);
       case "spawn": return this.inferSpawn(expr);
       case "chanCreate": {
         if (this.profile === "minimal") {
@@ -916,6 +967,41 @@ class Checker {
       err(`Cannot move the field '${expr.name}' out of '${info.name}' in v0.3 (move the whole value, or copy the field first if it is a Copy type)`, expr.line, expr.column, "KRY4011");
     }
     return { type: field.type, borrows: [] };
+  }
+
+  private inferIndex(expr: Extract<Expr, { kind: "index" }>, moveRoot: boolean): InferResult {
+    const obj = this.inferFull(expr.object, false);
+    const under = underlyingType(obj.type);
+    if (!under.startsWith("arr:")) {
+      err(`Indexing a value of type ${typeDisplay(obj.type)}, which is not an array`, expr.line, expr.column, "KRY3002");
+    }
+    const idxType = this.infer(expr.index, false);
+    if (idxType !== "i64") err(`Array index must be i64, got ${typeDisplay(idxType)}`, expr.index.line, expr.index.column, "KRY3004");
+    const elem = arrayElemType(under);
+    if (moveRoot && !this.isCopyType(elem)) {
+      if (isReferenceType(obj.type)) {
+        err(`Cannot move an element out of a borrowed array`, expr.line, expr.column, "KRY4011");
+      }
+      err(`Cannot move an element out of an array in v0.4 (move the whole array, or copy the element first if it is a Copy type)`, expr.line, expr.column, "KRY4011");
+    }
+    return { type: elem, borrows: obj.borrows };
+  }
+
+  private inferArrayLiteral(expr: Extract<Expr, { kind: "arrayLiteral" }>): InferResult {
+    if (expr.elements.length === 0) {
+      err(`Empty array literal has no element type; annotate the declaration with a [T; N] type instead`, expr.line, expr.column, "KRY3031");
+    }
+    let elem: ResolvedType | undefined;
+    const borrows: BorrowRecord[] = [];
+    for (const el of expr.elements) {
+      const r = this.inferFull(el, true);
+      if (elem === undefined) elem = r.type;
+      else if (r.type !== elem) {
+        err(`Array literal elements must all have the same type (first element is ${typeDisplay(elem)}, this one is ${typeDisplay(r.type)})`, el.line, el.column, "KRY3004");
+      }
+      borrows.push(...r.borrows);
+    }
+    return { type: `arr:${elem!}:${expr.elements.length}`, borrows };
   }
 
   private inferReference(expr: Extract<Expr, { kind: "reference" }>): InferResult {
@@ -1115,7 +1201,8 @@ class Checker {
     const isStringLike = (t: ResolvedType) => t === "string" || underlyingType(t) === "string" && isReferenceType(t);
     switch (name) {
       case "len":
-        if (!isStringLike(argTypes[0])) mismatch("a string argument (byte length)");
+        if (isArrayType(argTypes[0])) return "i64";
+        if (!isStringLike(argTypes[0])) mismatch("a string argument (byte length) or an array (fixed length)");
         return "i64";
       case "sha256":
         if (!isStringLike(argTypes[0])) mismatch("a string argument");

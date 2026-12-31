@@ -15,7 +15,7 @@ const twoChar: Record<string, TokenKind> = {
 const single: Record<string, TokenKind> = {
   ":": "colon", ";": "semicolon", "=": "equal", "+": "plus", "-": "minus",
   "*": "star", "/": "slash", "%": "percent", "(": "leftParen", ")": "rightParen",
-  "{": "leftBrace", "}": "rightBrace", ",": "comma",
+  "{": "leftBrace", "}": "rightBrace", ",": "comma", "[": "leftBrack", "]": "rightBrack",
   "<": "less", ">": "greater", "!": "bang", "&": "amp", ".": "dot",
 };
 

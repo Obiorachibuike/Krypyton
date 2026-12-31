@@ -1,8 +1,8 @@
 import { Expr, FunctionDecl, Program, ResolvedType, Statement } from "./ast";
-import { checkProgram, refInfo, underlyingType } from "./semantic";
+import { arrayElemType, arrayLenOf, checkProgram, isArrayType, refInfo, underlyingType } from "./semantic";
 
 /**
- * C11 backend for Krypton v0.3. See BACKENDS.md.
+ * C11 backend for Krypton v0.4. See BACKENDS.md.
  *
  * Structs become C structs, unit enums become C enums (tag = variant
  * index, exactly like the LLVM backend), references become C
@@ -12,6 +12,18 @@ import { checkProgram, refInfo, underlyingType } from "./semantic";
  * the generated file, so they work in the minimal runtime profile;
  * only sha256 needs runtime/krypton_runtime.c (standard profile).
  */
+
+/** Deterministic C type name for a resolved array type `arr:<elem>:<len>`. */
+function sanitizeType(t: ResolvedType): string {
+  const r = refInfo(t);
+  if (r) return `${r.mutable ? "refmut" : "ref"}_${sanitizeType(r.inner)}`;
+  if (t.startsWith("arr:")) return arrTypeName(t).slice("kr_arr_".length);
+  return t.replace(/[^A-Za-z0-9]/g, "_");
+}
+
+function arrTypeName(t: ResolvedType): string {
+  return `kr_arr_${sanitizeType(arrayElemType(t))}_${arrayLenOf(t)}`;
+}
 
 function pointeeBase(t: ResolvedType): string {
   switch (t) {
@@ -24,6 +36,7 @@ function pointeeBase(t: ResolvedType): string {
       if (t.startsWith("enum:")) return `kr_enum_${t.slice(5)}`;
       if (t.startsWith("chan:")) return `kr_chan_${t.slice(5)} *`;
       if (t === "task") return "kr_task *";
+      if (t.startsWith("arr:")) return arrTypeName(t);
       return "void";
   }
 }
@@ -40,6 +53,11 @@ function cType(t: ResolvedType): string {
 function resolveRawType(raw: string, structs: Set<string>, enums: Set<string>): ResolvedType {
   const r = refInfo(raw);
   const base = r ? r.inner : raw;
+  const arrMatch = /^\[(.+);\s*(\d+)\]$/.exec(base);
+  if (arrMatch) {
+    const elem = resolveRawType(arrMatch[1], structs, enums);
+    return r ? `${r.mutable ? "&mut " : "&"}arr:${elem}:${arrMatch[2]}` : `arr:${elem}:${arrMatch[2]}`;
+  }
   let resolved: string;
   if (base === "number") resolved = "i64";
   else if (structs.has(base)) resolved = `struct:${base}`;
@@ -156,6 +174,8 @@ class CModule {
   usesJoin = false;
   /** Per-spawn-site trampolines, emitted after the function prototypes. */
   trampolines: string[] = [];
+  /** Distinct resolved array types needing a typedef (collected during generation). */
+  arrayTypes = new Set<ResolvedType>();
   private spawnCounter = 0;
 
   registerTypes(program: Program): void {
@@ -175,6 +195,19 @@ class CModule {
       });
     }
     this.scanConcurrency(program);
+    for (const s of this.structs.values()) for (const f of s.fields) this.noteArrayType(f.type);
+    for (const sig of this.sigs.values()) {
+      for (const p of sig.params) this.noteArrayType(p.type);
+      this.noteArrayType(sig.returnType);
+    }
+  }
+
+  /** Record an array type (and nested array element types) for typedef emission. */
+  noteArrayType(t: ResolvedType): void {
+    const u = underlyingType(t);
+    if (!u.startsWith("arr:") || this.arrayTypes.has(u)) return;
+    this.arrayTypes.add(u);
+    this.noteArrayType(arrayElemType(u));
   }
 
   /** Record which channel implementations and task helpers the program needs. */
@@ -201,6 +234,8 @@ class CModule {
         case "unary": walkExpr(e.operand); break;
         case "reference": walkExpr(e.operand); break;
         case "field": walkExpr(e.object); break;
+        case "index": walkExpr(e.object); walkExpr(e.index); break;
+        case "arrayLiteral": for (const el of e.elements) walkExpr(el); break;
         case "binary": walkExpr(e.left); walkExpr(e.right); break;
         case "structLiteral": for (const f of e.fields) walkExpr(f.value); break;
         default: break;
@@ -240,6 +275,8 @@ class CModule {
   }
 
   convert(operand: Operand, target: ResolvedType): Operand {
+    this.noteArrayType(operand.type);
+    this.noteArrayType(target);
     if (operand.type === target) return operand;
     if (target === "f64" && operand.type === "i64") return { code: `(double)(${operand.code})`, type: "f64" };
     if (target === "i64" && operand.type === "f64") return { code: `(long long)(${operand.code})`, type: "i64" };
@@ -251,12 +288,32 @@ class CModule {
     return info.fields.find((f) => f.name === field)!.type;
   }
 
+  private isPlaceExpr(expr: Expr): boolean {
+    switch (expr.kind) {
+      case "variable": return true;
+      case "field": return this.isPlaceExpr(expr.object);
+      case "index": return this.isPlaceExpr(expr.object);
+      case "unary": return expr.operator === "*";
+      default: return false;
+    }
+  }
+
   /** C lvalue for a place expression. */
   genPlace(b: CBuilder, expr: Expr): Operand {
     switch (expr.kind) {
       case "variable": {
         const slot = b.lookup(expr.name);
         return { code: slot.varName, type: slot.type };
+      }
+      case "index": {
+        const parent = this.genPlace(b, expr.object);
+        const idx = this.convert(this.genExpr(b, expr.index), "i64");
+        const arrT = underlyingType(parent.type);
+        const base = refInfo(parent.type) ? `(${parent.code})->v` : `(${parent.code}).v`;
+        return {
+          code: `(${base}[kr_bounds_idx(${idx.code}, ${arrayLenOf(arrT)}ULL)])`,
+          type: arrayElemType(arrT),
+        };
       }
       case "field": {
         const parent = this.genPlace(b, expr.object);
@@ -288,6 +345,27 @@ class CModule {
         return { code: slot.varName, type: slot.type };
       }
       case "field": return this.genField(b, expr);
+      case "index": {
+        if (this.isPlaceExpr(expr)) return this.genPlace(b, expr);
+        const obj = this.genExpr(b, expr.object);
+        const idx = this.convert(this.genExpr(b, expr.index), "i64");
+        const arrT = underlyingType(obj.type);
+        this.noteArrayType(arrT);
+        const base = refInfo(obj.type) ? `(${obj.code})->v` : `(${obj.code}).v`;
+        return {
+          code: `(${base}[kr_bounds_idx(${idx.code}, ${arrayLenOf(arrT)}ULL)])`,
+          type: arrayElemType(arrT),
+        };
+      }
+      case "arrayLiteral": {
+        const first = this.genExpr(b, expr.elements[0]);
+        const elemT = first.type;
+        const arrT: ResolvedType = `arr:${elemT}:${expr.elements.length}`;
+        this.noteArrayType(arrT);
+        const parts = [first, ...expr.elements.slice(1).map((e) => this.genExpr(b, e))]
+          .map((op) => this.convert(op, elemT).code);
+        return { code: `(${arrTypeName(arrT)}){ .v = { ${parts.join(", ")} } }`, type: arrT };
+      }
       case "reference": {
         const place = this.genPlace(b, expr.operand);
         return { code: `&(${place.code})`, type: `${expr.mutable ? "&mut " : "&"}${place.type}` };
@@ -321,7 +399,7 @@ class CModule {
     if (expr.object.kind === "variable" && this.enums.has(expr.object.name) && !b.tryLookup(expr.object.name)) {
       return { code: `KR_${expr.object.name}_${expr.name}`, type: `enum:${expr.object.name}` };
     }
-    if (expr.object.kind === "variable" || expr.object.kind === "field" || (expr.object.kind === "unary" && expr.object.operator === "*")) {
+    if (this.isPlaceExpr(expr.object)) {
       return this.genPlace(b, expr);
     }
     const obj = this.genExpr(b, expr.object);
@@ -400,7 +478,12 @@ class CModule {
     const name = expr.callee;
     const args = expr.args.map((a) => this.genExpr(b, a));
     switch (name) {
-      case "len": return { code: `(long long)strlen(${this.stringArg(args).code})`, type: "i64" };
+      case "len": {
+        if (isArrayType(args[0].type)) {
+          return { code: `${arrayLenOf(underlyingType(args[0].type))}LL`, type: "i64" };
+        }
+        return { code: `(long long)strlen(${this.stringArg(args).code})`, type: "i64" };
+      }
       case "sha256": return { code: `kr_sha256_hex(${this.stringArg(args).code})`, type: "string" };
       case "abs":
         return args[0].type === "f64"
@@ -575,22 +658,33 @@ class CModule {
       lines.push(`  }`);
       lines.push(`}`);
     }
-    // Struct typedefs in dependency order (fields first).
-    const done = new Set<string>();
-    const visit = (name: string): void => {
-      if (done.has(name)) return;
-      done.add(name);
-      const info = this.structs.get(name)!;
-      for (const f of info.fields) {
-        const u = underlyingType(f.type);
-        if (u.startsWith("struct:")) visit(u.slice(7));
+    // Struct and array typedefs in dependency order (fields/elements first).
+    const doneStructs = new Set<string>();
+    const doneArrays = new Set<string>();
+    const visitType = (t: ResolvedType): void => {
+      const u = underlyingType(t);
+      if (u.startsWith("struct:")) {
+        visitStruct(u.slice(7));
+      } else if (u.startsWith("arr:")) {
+        if (doneArrays.has(u)) return;
+        doneArrays.add(u);
+        const elem = arrayElemType(u);
+        visitType(elem);
+        lines.push(`typedef struct { ${cType(elem)} v[${arrayLenOf(u)}]; } ${arrTypeName(u)};`);
       }
+    };
+    const visitStruct = (name: string): void => {
+      if (doneStructs.has(name)) return;
+      doneStructs.add(name);
+      const info = this.structs.get(name)!;
+      for (const f of info.fields) visitType(f.type);
       const fields = info.fields.map((f) => `  ${cType(f.type)} ${f.name};`).join("\n");
       lines.push(`typedef struct {`);
       lines.push(fields);
       lines.push(`} kr_struct_${name};`);
     };
-    for (const name of this.structs.keys()) visit(name);
+    for (const name of this.structs.keys()) visitStruct(name);
+    for (const t of this.arrayTypes) visitType(t);
     return lines;
   }
 }
@@ -606,12 +700,12 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
   const header = [
     ...(profile === "standard"
       ? [
-          "/* Krypton v0.3 generated C11. sha256 is declared here and implemented",
+          "/* Krypton v0.4 generated C11. sha256 is declared here and implemented",
           "   in runtime/krypton_runtime.c (linked by the build command in the",
           "   standard profile). min/max/abs helpers are emitted inline below. */",
         ]
       : [
-          "/* Krypton v0.3 generated C11 (minimal runtime profile: no runtime objects",
+          "/* Krypton v0.4 generated C11 (minimal runtime profile: no runtime objects",
           "   are linked; min/max/abs helpers are emitted inline below). */",
         ]),
     "#include <stdio.h>",
@@ -626,10 +720,17 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
     "static inline long long kr_max_i64(long long a, long long b) { return a > b ? a : b; }",
     "static inline double kr_min_f64(double a, double b) { return a < b ? a : b; }",
     "static inline double kr_max_f64(double a, double b) { return a > b ? a : b; }",
+    "static inline long long kr_bounds_idx(long long idx, unsigned long long len) {",
+    "  if (idx < 0 || (unsigned long long)idx >= len) {",
+    "    fprintf(stderr, \"Krypton runtime error: array index out of bounds\\n\");",
+    "    abort();",
+    "  }",
+    "  return idx;",
+    "}",
     "",
-    ...gen.typeDefs(),
-    ...(gen.structs.size || gen.enums.size ? [""] : []),
     ...gen.concurrencyTypeDefs(),
+    ...gen.typeDefs(),
+    ...(gen.structs.size || gen.enums.size || gen.arrayTypes.size || gen.concurrencyTypeDefs().length ? [""] : []),
     ...prototypes,
     ...(prototypes.length ? [""] : []),
     ...gen.trampolines,

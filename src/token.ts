@@ -3,7 +3,7 @@ export type TokenKind =
   | "let" | "const" | "say" | "true" | "false"
   | "fn" | "if" | "else" | "while" | "return" | "mut" | "struct" | "enum" | "import" | "match" | "spawn"
   | "colon" | "semicolon" | "equal" | "plus" | "minus" | "star" | "slash" | "percent"
-  | "leftParen" | "rightParen" | "leftBrace" | "rightBrace" | "comma"
+  | "leftParen" | "rightParen" | "leftBrace" | "rightBrace" | "comma" | "leftBrack" | "rightBrack"
   | "equalEqual" | "bangEqual" | "less" | "lessEqual" | "greater" | "greaterEqual"
   | "andAnd" | "orOr" | "bang" | "arrow" | "amp" | "dot" | "fatArrow"
   | "plusEqual" | "minusEqual" | "starEqual" | "slashEqual" | "percentEqual"

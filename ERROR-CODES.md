@@ -60,6 +60,7 @@ The CLI never prints a raw stack trace for these.
 | KRY3028 | Non-exhaustive `match` (variants missing and no wildcard); also an enum declared with no variants |
 | KRY3029 | Channel element type is not `i64`, `f64` or `bool` |
 | KRY3030 | Spawned function must return `void` in v0.3 |
+| KRY3031 | Invalid array type or literal: length < 1 or > 1000000, `void` element type, or empty literal with no element type |
 | KRY3101 | Built-in/feature not part of the minimal runtime profile (e.g. `sha256`, `spawn`, channels; rebuild with `--runtime standard`) |
 | KRY3102 | Concurrency (`spawn`, channels, `send`/`recv`/`join`/`dup`) is not supported by the LLVM backend in v0.3 (use `--backend c`) |
 
@@ -79,7 +80,7 @@ See OWNERSHIP-AND-BORROWING.md for the full rule set.
 | KRY4008 | Use of a mutable reference after it was moved |
 | KRY4009 | Cannot create a mutable borrow of an immutable (`const`) variable |
 | KRY4010 | Dangling reference: returning a reference to a local value |
-| KRY4011 | Moving a field out of a struct value, out of a borrowed value, or out of a dereference |
+| KRY4011 | Moving a field out of a struct value, out of a borrowed value, out of a dereference, or moving a non-Copy element out of an array |
 | KRY4012 | Struct field has a reference type (not supported in v0.3) |
 | KRY4013 | Invalid assignment/borrow target (including borrowing a reference variable itself; use `&*r`) |
 | KRY4014 | Passing a reference to a spawned task (borrowed data may not cross threads) |
@@ -93,6 +94,7 @@ See OWNERSHIP-AND-BORROWING.md for the full rule set.
 | KRY5003 | Internal runtime invariant violated (should be unreachable for checked programs) |
 | KRY5004 | Cast of a non-finite `f64` to `i64` |
 | KRY5005 | Interpreter deadlock: all tasks blocked on channel receive/join with no possible progress (native builds would block instead) |
+| KRY5006 | Array index out of bounds at run time (negative or ≥ length); native builds abort instead |
 
 ## Backends / toolchain (9000s)
 

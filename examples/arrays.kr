@@ -1,0 +1,19 @@
+# Fixed-size arrays: [T; N] types, literals, checked indexing, len().
+# Indexing is bounds-checked in the interpreter (KRY5006) and in native
+# code (the C backend aborts; LLVM branches to @abort).
+
+fn sum_all(xs: [i64; 3]) -> i64 {
+  return xs[0] + xs[1] + xs[2];
+}
+
+const scores: [i64; 4] = [10, 20, 30, 40];
+say scores[0] + scores[1] + scores[2] + scores[3];
+say len(scores);
+
+let board: [[i64; 2]; 2] = [[1, 2], [3, 4]];
+say board[1][0] + board[0][1];
+
+let marks = [5, 6, 7];
+marks[1] = 60;
+say sum_all(marks);
+say sum_all([100, 200, 300]);

@@ -1,4 +1,4 @@
-# CLI reference (v0.3)
+# CLI reference (v0.4)
 
 Binary name: `krypton` (also runnable as `node dist/cli.js`).
 Source files may end in `.kr`, `.krypt`, or legacy `.cbs`.

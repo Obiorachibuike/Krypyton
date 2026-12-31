@@ -1,7 +1,7 @@
 # Krypton
 
 A statically typed, compiled, general-purpose programming language in
-early development (currently **v0.3.0**), aimed at systems programming,
+early development (currently **v0.4.0**), aimed at systems programming,
 backend services, blockchain engineering, and defensive security
 tooling. The TypeScript front end compiles Krypton programs to native
 executables through LLVM IR (Clang) or generated C11 (any C compiler);
@@ -11,7 +11,8 @@ compiled programs do not need Node.js.
 > production language. It has functions, structs, enums with `match`,
 > control flow, a static type checker with ownership *and* borrowing
 > (compile-time rejection of conflicting borrows, use-after-move,
-> dangling references, and cross-thread references), file modules
+> dangling references, and cross-thread references), fixed-size
+> arrays with bounds-checked indexing, file modules
 > (`import`), an interpreter, two native backends (C verified with GCC
 > in the development sandbox including thread-based concurrency; LLVM
 > verified natively in CI for both v0.2 and v0.3), minimal/standard
@@ -19,7 +20,7 @@ compiled programs do not need Node.js.
 > of built-ins (including SHA-256 and channels), a local-path package
 > manager, an LSP server, and CLI tooling for check/run/build/test/
 > fmt/lint/new/add/remove/update/audit/lsp. Generics, closures,
-> collections, drop/free semantics, networking, a package registry,
+> dynamic collections, drop/free semantics, networking, a package registry,
 > blockchain nodes, smart-contract compilation, and the Cranelift
 > backend are **planned, not implemented** (concurrency on the LLVM
 > backend is rejected with KRY3102 for now). See
@@ -103,11 +104,13 @@ is sensible: `.cbs` source files still run, the old exported names
 still passes. New code should use the `.kr` extension and the
 `KryptonError` name. v0.3 is additive: the v0.2 language subset keeps
 its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
-`import`, `spawn`, `chan<T>`) is available on top of it.
+`import`, `spawn`, `chan<T>`) is available on top of it. v0.4 adds
+fixed-size arrays (`[T; N]`, literals, checked indexing) on top of
+that, again additively.
 
 ## Documentation
 
-- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.3)
+- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·
   [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md)
@@ -121,8 +124,8 @@ its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
 
 ## Verification snapshot (2026-12-31, v0.3)
 
-- `npm test` in the development sandbox: **154 passed, 1 skipped, 0
-  failed** (155 total; the skipped test is the LLVM native-conformance
+- `npm test` in the development sandbox: **175 passed, 1 skipped, 0
+  failed** (176 total; the skipped test is the LLVM native-conformance
   run, because Clang is not installed in the sandbox). GitHub Actions
   (`.github/workflows/ci.yml`, which installs Clang) verifies the LLVM
   backend natively: v0.2 at commit `d787eb0` (run
@@ -133,8 +136,9 @@ its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
   struct/enum/reference IR.
 - Native C-backend executables match the interpreter on the shared
   corpora in `tests/backends.test.cjs`, `tests/borrowing.test.cjs`,
-  and `tests/concurrency.test.cjs` (real pthreads; deterministic
-  outputs by construction).
+  `tests/concurrency.test.cjs` (real pthreads; deterministic
+  outputs by construction), and `tests/arrays.test.cjs` (v0.4
+  fixed-size arrays, including the native out-of-bounds abort).
 - Cross-language micro-benchmark (`node bench/benchmark.cjs 200000`,
   sandbox): interpreter ~138 ms (single in-process run) vs Krypton
   C-backend ~2.2 ms and hand-written C ~1.9 ms median wall time

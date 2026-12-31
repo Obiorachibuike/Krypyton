@@ -1,9 +1,10 @@
 # Backends
 
-Krypton v0.3 has two native backends behind one front end, plus an
+Krypton v0.4 has two native backends behind one front end, plus an
 explicitly unavailable third. All are exercised by the shared
 conformance corpus in `tests/backends.test.cjs` (and
-`tests/concurrency.test.cjs` for threads):
+`tests/concurrency.test.cjs` for threads, `tests/arrays.test.cjs`
+for fixed-size arrays):
 
 | Backend | How | Toolchain needed | Verified natively? |
 |---|---|---|---|
@@ -22,6 +23,11 @@ conformance corpus in `tests/backends.test.cjs` (and
   addressed with `getelementptr`, so `&x`, `*r`, `p.x` and `&mut`
   write-through lower to real pointer arithmetic. Enums are `i64`
   variant tags.
+- Arrays `[T; N]` are LLVM `[N x T]` types (nested arrays nest);
+  literals alloca-and-store, indexing is a bounds-checked GEP
+  (`icmp` against `0` and `N`, branching to `call void @abort()`
+  plus `unreachable` when out of range), and `len` folds to the
+  constant `N`. Arrays pass and return by value like structs.
 - **Concurrency is not supported**: `spawn`, `chan<T>()`, `send`,
   `recv`, `join`, and `dup` fail emission with **KRY3102** (use
   `--backend c`). This is a deliberate, loud rejection rather than
@@ -43,6 +49,13 @@ conformance corpus in `tests/backends.test.cjs` (and
 - Structs become C structs (`kr_struct_<Name>`), enums C enums
   (tag = variant index), and references C pointers (shared
   references point at `const` pointees); places are C lvalues.
+- Arrays `[T; N]` become a generated wrapper struct
+  `typedef struct { T v[N]; } kr_arr_<elem>_<N>;` (one per distinct
+  array type, emitted in dependency order), so arrays pass/return
+  by value like structs instead of decaying to pointers. Indexing
+  goes through `kr_bounds_idx(idx, N)`, which prints an error to
+  stderr and calls `abort()` when out of range; literals are
+  compound literals `(kr_arr_...){ .v = { ... } }`.
 - **Concurrency**: `spawn` compiles to `pthread_create` via a
   per-site trampoline (arguments packed by value into a heap
   struct); channels are mutex/condition-variable queues generated
@@ -62,10 +75,14 @@ C/LLVM semantics can still diverge from the interpreter, this is
 documented rather than hidden: variable division by zero (undefined
 natively, KRY5001 in the interpreter) and the `INT64_MIN / -1` edge
 (wraps in the interpreter, traps natively), float-printing precision (`%g`
-vs JS shortest form), and task scheduling (native builds use real
+vs JS shortest form), task scheduling (native builds use real
 OS threads and process exit does not wait for detached tasks; the
 interpreter schedules cooperatively, runs spawned tasks to
-completion, and reports deadlocks as KRY5005 instead of blocking).
+completion, and reports deadlocks as KRY5005 instead of blocking),
+and array bounds failures (KRY5006 with a location in the
+interpreter; an abort — stderr message in C, bare `abort()` in
+LLVM — natively, with the same program-visible effect of immediate
+termination).
 The conformance corpus deliberately avoids depending on the
 divergent corners; new corpus cases must pass on every available
 backend.
@@ -89,4 +106,4 @@ and crates.io access (the v0.3 sandbox has neither):
 Planned, not implemented. Intended uses: portable builds and
 eventually deterministic smart-contract execution. It will be a
 separate emitter from the checked AST with its own runtime profile;
-see SMART-CONTRACTS.md. No WASM claim is made for v0.3.
+see SMART-CONTRACTS.md. No WASM claim is made for v0.4.

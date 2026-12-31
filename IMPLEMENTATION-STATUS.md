@@ -1,7 +1,9 @@
 # Implementation status
 
 Last verified: 2026-12-31, on branch `arena/9b279510-krypyton` from
-`87aa2cf` (the merged v0.2.0), Krypton v0.3.0.
+`87aa2cf` (the merged v0.2.0); the v0.3.0 release is merged via
+that branch's PR history and v0.4.0 work (fixed-size arrays) is on
+the same branch.
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
 **Clang, Rust, and Go were not installed** in that environment (see
@@ -170,6 +172,28 @@ zip and the repo could not be built or tested as checked out.
   path-sensitivity is now locked in by tests (while-only returns,
   falling match arms, nested blocks).
 
+## What v0.4 implements so far (fixed-size arrays)
+
+- **Arrays `[T; N]` end to end**: types in annotations, parameters,
+  returns, and struct fields; literals with a single element type;
+  indexing, element assignment, element borrows (`&mut arr[i]`),
+  fields of elements, nested arrays, and `len(array)`. Checker:
+  KRY3031 (length ∉ [1, 1000000], `void` element, empty literal),
+  KRY3002/KRY3004 (non-array/non-`i64` index), KRY4011 (moving a
+  non-Copy element out), KRY3020 extended through array elements.
+- **Bounds checking in all engines**: interpreter KRY5006; C aborts
+  via `kr_bounds_idx` with a stderr message; LLVM branches to
+  `@abort()`. Verified interpreter-vs-C parity on the sandbox
+  (identical stdout for the array corpus); LLVM emission verified
+  by IR inspection locally, with native execution of the
+  clang-built `tests/arrays.test.cjs` cases gated on CI's Clang.
+- **Parser fix**: call/index/field postfixes now interleave in one
+  loop, so `make()[i]` and `make().x[i]` parse (previously only a
+  trailing call after the loop was accepted).
+- **Not yet in v0.4** (queued after arrays): generics, user error
+  handling (`Result`-style), length-aware strings, typed-IR (KIR)
+  refactor. Nothing below claims them.
+
 ## Test results (actually executed, 2026-12-31)
 
 - Baseline (extracted v0.1): 6 passed, 0 failed.
@@ -189,6 +213,13 @@ zip and the repo could not be built or tested as checked out.
   (real protocol), package manager (CLI flows in temp projects),
   correctness (i64 wrapping parity, definite-return paths, NUL
   rejection).
+- v0.4 (arrays so far): `npm test` → **175 passed, 1 skipped, 0
+  failed** (176 total), the skip again being local Clang absence.
+  New suite: `tests/arrays.test.cjs` (21 tests) covering
+  all-engine conformance (interpreter = C locally; the LLVM native
+  cases execute in CI where Clang is installed), IR/C shape
+  assertions, checker rejections (KRY3002/KRY3004/KRY3031/KRY4011),
+  interpreter KRY5006, and the native C abort.
 
 ## Known limitations (do not paper over these)
 
@@ -201,17 +232,19 @@ zip and the repo could not be built or tested as checked out.
    struct fields (KRY4012), no closures capturing borrows, no
    explicit lifetimes, no generics/traits. Control-flow merging is
    conservative and may reject some valid programs.
-3. No generics, closures, arrays/collections, string concatenation,
-   string channels, length-aware strings (embedded NUL is rejected
-   with KRY1003 rather than truncating silently in native code),
-   `Result`/error types, iterators, FFI/`unsafe`, or WebAssembly
-   target yet.
+3. No generics, closures, dynamic collections beyond fixed-size
+   arrays, string concatenation, string channels, length-aware
+   strings (embedded NUL is rejected with KRY1003 rather than
+   truncating silently in native code), `Result`/error types,
+   iterators, FFI/`unsafe`, or WebAssembly target yet.
 4. Documented interpreter/native divergences: variable division by
    zero is UB natively (KRY5001 only in the interpreter) and
    `INT64_MIN / -1` wraps in the interpreter but traps natively;
    float printing precision differs (`%g` vs JS); interpreter
    deadlocks are KRY5005 while native builds block; native process
-   exit does not wait for detached tasks. (i64 overflow itself is
+   exit does not wait for detached tasks; array out-of-bounds is
+   KRY5006 in the interpreter but an abort natively (same visible
+   effect: immediate termination). (i64 overflow itself is
    *not* a divergence any more: all engines wrap modulo 2^64.)
 5. LLVM backend: concurrency rejected (KRY3102); native execution
    verified in CI on Ubuntu+Clang only — macOS/Windows are not in
@@ -233,8 +266,10 @@ zip and the repo could not be built or tested as checked out.
 2. Drop/free (or arena) semantics for owned strings and channels —
    the prerequisite for any stronger memory-safety claim.
 3. LLVM-backend concurrency (pthread lowering) to close KRY3102.
-4. Generics/collections + first real standard-library modules
-   written against a documented runtime ABI; string channels.
+4. Generics, user error handling, length-aware strings, and the
+   typed-IR (KIR) refactor (the remaining v0.4 queue), then dynamic
+   collections + first real standard-library modules written
+   against a documented runtime ABI; string channels.
 5. Rust Cranelift helper implementation in a Rust-equipped
    environment, conformance-tested against the shared corpus.
 6. Comparative benchmarks vs Rust/Go on a machine with those

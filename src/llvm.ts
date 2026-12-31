@@ -1,5 +1,5 @@
 import { EnumDecl, Expr, FunctionDecl, Program, ResolvedType, Statement, StructDecl } from "./ast";
-import { checkProgram, isMutableRefType, refInfo, underlyingType } from "./semantic";
+import { arrayElemType, arrayLenOf, checkProgram, isArrayType, isMutableRefType, refInfo, underlyingType } from "./semantic";
 import { KryptonError } from "./token";
 
 /**
@@ -22,6 +22,7 @@ function llType(t: ResolvedType): string {
   if (t.startsWith("&")) return "ptr";
   if (t.startsWith("enum:")) return "i64";
   if (t.startsWith("struct:")) return `%struct.${t.slice(7)}`;
+  if (t.startsWith("arr:")) return `[${arrayLenOf(t)} x ${llType(arrayElemType(t))}]`;
   switch (t) {
     case "i64": return "i64";
     case "f64": return "double";
@@ -34,6 +35,11 @@ function llType(t: ResolvedType): string {
 function resolveRawType(raw: string, structs: Set<string>, enums: Set<string>): ResolvedType {
   const r = refInfo(raw);
   const base = r ? r.inner : raw;
+  const arrMatch = /^\[(.+);\s*(\d+)\]$/.exec(base);
+  if (arrMatch) {
+    const elem = resolveRawType(arrMatch[1], structs, enums);
+    return r ? `${r.mutable ? "&mut " : "&"}arr:${elem}:${arrMatch[2]}` : `arr:${elem}:${arrMatch[2]}`;
+  }
   let resolved: string;
   if (base === "number") resolved = "i64";
   else if (structs.has(base)) resolved = `struct:${base}`;
@@ -156,7 +162,30 @@ class ModuleGen {
   // ---- place addressing ----
 
   private isPlace(expr: Expr): boolean {
-    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*");
+    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*")
+      || (expr.kind === "index" && this.isPlace(expr.object));
+  }
+
+  /** Bounds-checked element address of the array at `basePtr` (`arr:<elem>:<len>`). */
+  private arrayElemAddress(b: Builder, basePtr: string, arrType: ResolvedType, idx: Operand): { ptr: string; type: ResolvedType } {
+    const len = arrayLenOf(arrType);
+    const elemType = arrayElemType(arrType);
+    const lo = b.temp();
+    b.emit(`  ${lo} = icmp slt i64 ${idx.value}, 0`);
+    const hi = b.temp();
+    b.emit(`  ${hi} = icmp sge i64 ${idx.value}, ${len}`);
+    const oor = b.temp();
+    b.emit(`  ${oor} = or i1 ${lo}, ${hi}`);
+    const oobLabel = b.label();
+    const okLabel = b.label();
+    b.condBranch(oor, oobLabel, okLabel);
+    b.startBlock(oobLabel);
+    b.emit(`  call void @abort()`);
+    b.emit("  unreachable");
+    b.startBlock(okLabel);
+    const out = b.temp();
+    b.emit(`  ${out} = getelementptr inbounds ${llType(arrType)}, ptr ${basePtr}, i64 0, i64 ${idx.value}`);
+    return { ptr: out, type: elemType };
   }
 
   /** Address of the object a field is accessed through, plus its (underlying) type. */
@@ -190,6 +219,11 @@ class ModuleGen {
       const out = b.temp();
       b.emit(`  ${out} = getelementptr inbounds %struct.${info.name}, ptr ${parent.ptr}, i32 0, i32 ${idx}`);
       return { ptr: out, type: info.fields[idx].type };
+    }
+    if (expr.kind === "index") {
+      const idx = this.genExpr(b, expr.index);
+      const parent = this.objectAddress(b, expr.object);
+      return this.arrayElemAddress(b, parent.ptr, underlyingType(parent.type), idx);
     }
     if (expr.kind === "unary" && expr.operator === "*") {
       const op = this.genExpr(b, expr.operand);
@@ -276,6 +310,35 @@ class ModuleGen {
       }
       case "field":
         return this.genField(b, expr);
+      case "index": {
+        if (this.isPlace(expr.object)) {
+          const addr = this.addressOf(b, expr);
+          return this.load(b, addr.ptr, addr.type);
+        }
+        const idx = this.genExpr(b, expr.index);
+        let obj = this.genExpr(b, expr.object);
+        const r = refInfo(obj.type);
+        if (r) obj = this.load(b, obj.value, r.inner);
+        const ptr = b.slotName();
+        b.emit(`  ${ptr} = alloca ${llType(obj.type)}`);
+        this.store(b, ptr, obj);
+        const addr = this.arrayElemAddress(b, ptr, underlyingType(obj.type), idx);
+        return this.load(b, addr.ptr, addr.type);
+      }
+      case "arrayLiteral": {
+        const elemOps = expr.elements.map((e) => this.genExpr(b, e));
+        const elemType = elemOps[0].type;
+        const arrType: ResolvedType = `arr:${elemType}:${elemOps.length}`;
+        const ptr = b.slotName();
+        b.emit(`  ${ptr} = alloca ${llType(arrType)}`);
+        elemOps.forEach((op, i) => {
+          const converted = this.convert(b, op, elemType);
+          const ep = b.temp();
+          b.emit(`  ${ep} = getelementptr inbounds ${llType(arrType)}, ptr ${ptr}, i64 0, i64 ${i}`);
+          b.emit(`  store ${llType(elemType)} ${converted.value}, ptr ${ep}`);
+        });
+        return this.load(b, ptr, arrType);
+      }
       case "reference": {
         const addr = this.addressOf(b, expr.operand);
         return { value: addr.ptr, type: `${expr.mutable ? "&mut " : "&"}${addr.type}` };
@@ -373,6 +436,9 @@ class ModuleGen {
     const out = b.temp();
     switch (name) {
       case "len": {
+        if (isArrayType(args[0].type)) {
+          return { value: String(arrayLenOf(underlyingType(args[0].type))), type: "i64" };
+        }
         const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
         b.emit(`  ${out} = call i64 @strlen(ptr ${a.value})`);
         return { value: out, type: "i64" };
@@ -629,11 +695,12 @@ export function emitLLVM(program: Program, profile: "minimal" | "standard" = "st
   const mainText = gen.genMain(program);
 
   const header = [
-    "; Krypton v0.3 LLVM IR (opaque pointers; requires LLVM 15+)",
+    "; Krypton v0.4 LLVM IR (opaque pointers; requires LLVM 15+)",
     "declare i32 @printf(ptr, ...)",
     "declare i64 @strlen(ptr)",
     "declare i32 @strcmp(ptr, ptr)",
     "declare double @fabs(double)",
+    "declare void @abort()",
     ...(profile === "standard" ? ["declare ptr @kr_sha256_hex(ptr)"] : []),
     '@.fmt.int = private unnamed_addr constant [5 x i8] c"%ld\\0A\\00"',
     '@.fmt.double = private unnamed_addr constant [4 x i8] c"%g\\0A\\00"',

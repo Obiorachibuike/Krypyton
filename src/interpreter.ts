@@ -17,9 +17,19 @@ import { KryptonError } from "./token";
  * instance, sharing only channel queues and the output sink.
  */
 type StructValue = { kind: "struct"; typeName: string; fields: Map<string, TypedValue> };
-type RefValue = { kind: "ref"; container: Map<string, TypedValue>; key: string };
+type RefValue = { kind: "ref"; container: Map<string, TypedValue> | TypedValue[]; key: string | number };
 interface ChanState { queue: TypedValue[] }
-type Value = bigint | number | string | boolean | StructValue | RefValue | ChanState | Task | undefined;
+type Value = bigint | number | string | boolean | StructValue | RefValue | ChanState | Task | TypedValue[] | undefined;
+
+/** Read/write through a RefValue (scope/field maps or array element slots). */
+function refGet(ref: RefValue): TypedValue | undefined {
+  return Array.isArray(ref.container) ? ref.container[ref.key as number] : ref.container.get(ref.key as string);
+}
+
+function refSet(ref: RefValue, v: TypedValue): void {
+  if (Array.isArray(ref.container)) ref.container[ref.key as number] = v;
+  else ref.container.set(ref.key as string, v);
+}
 
 /** Scheduler messages: a task yields when it cannot progress further. */
 type YieldMsg = { op: "recv"; chan: ChanState } | { op: "join"; task: Task };
@@ -126,6 +136,9 @@ function formatValue(tv: TypedValue): string {
 
 function cloneValue(tv: TypedValue): TypedValue {
   const v = tv.value;
+  if (tv.type.startsWith("arr:") && Array.isArray(v)) {
+    return { type: tv.type, value: (v as TypedValue[]).map((e) => cloneValue(e)) };
+  }
   if (v !== null && typeof v === "object" && (v as StructValue).kind === "struct") {
     const fields = new Map<string, TypedValue>();
     for (const [k, fv] of (v as StructValue).fields) fields.set(k, cloneValue(fv));
@@ -222,15 +235,22 @@ class Interpreter {
   private deref(tv: TypedValue): TypedValue {
     const v = tv.value;
     if (v !== null && typeof v === "object" && (v as RefValue).kind === "ref") {
-      const ref = v as RefValue;
-      const target = ref.container.get(ref.key);
+      const target = refGet(v as RefValue);
       if (target) return target;
     }
     return tv;
   }
 
   private isPlace(expr: Expr): boolean {
-    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*");
+    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*")
+      || (expr.kind === "index" && this.isPlace(expr.object));
+  }
+
+  private arrayBounds(arr: TypedValue[], idx: bigint, expr: Expr): number {
+    if (idx < 0n || idx >= BigInt(arr.length)) {
+      throw new KryptonError(`Array index ${idx} out of bounds for array of length ${arr.length}`, expr.line, expr.column, "KRY5006");
+    }
+    return Number(idx);
   }
 
   private structFieldsOf(tv: TypedValue): Map<string, TypedValue> {
@@ -262,6 +282,17 @@ class Interpreter {
         const operand = yield* this.eval(expr.operand);
         return this.deref(operand);
       }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        if (this.isPlace(expr.object)) {
+          const base = yield* this.getPlace(expr.object);
+          const arr = this.deref(base).value as TypedValue[];
+          return arr[this.arrayBounds(arr, idx, expr)];
+        }
+        const obj = this.deref(yield* this.eval(expr.object));
+        const arr = obj.value as TypedValue[];
+        return arr[this.arrayBounds(arr, idx, expr)];
+      }
       default:
         return yield* this.eval(expr);
     }
@@ -274,6 +305,12 @@ class Interpreter {
       case "field": {
         const base = yield* this.getPlace(expr.object);
         return { kind: "ref", container: this.structFieldsOf(base), key: expr.name };
+      }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const base = yield* this.getPlace(expr.object);
+        const arr = this.deref(base).value as TypedValue[];
+        return { kind: "ref", container: arr, key: this.arrayBounds(arr, idx, expr) };
       }
       case "unary": {
         const operand = yield* this.eval(expr.operand);
@@ -297,11 +334,18 @@ class Interpreter {
         this.structFieldsOf(base).set(expr.name, stored);
         return;
       }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const base = yield* this.getPlace(expr.object);
+        const arr = this.deref(base).value as TypedValue[];
+        arr[this.arrayBounds(arr, idx, expr)] = stored;
+        return;
+      }
       case "unary": {
         const operand = yield* this.eval(expr.operand);
         const v = operand.value;
         if (v !== null && typeof v === "object" && (v as RefValue).kind === "ref") {
-          (v as RefValue).container.set((v as RefValue).key, stored);
+          refSet(v as RefValue, stored);
           return;
         }
         throw new KryptonError("Internal error: dereference assignment through a non-reference", expr.line, expr.column, "KRY5003");
@@ -429,6 +473,17 @@ class Interpreter {
         for (const f of expr.fields) fields.set(f.name, cloneValue(yield* this.eval(f.value)));
         return { type: `struct:${expr.typeName}`, value: { kind: "struct", typeName: expr.typeName, fields } };
       }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const obj = this.deref(yield* this.eval(expr.object));
+        const arr = obj.value as TypedValue[];
+        return cloneValue(arr[this.arrayBounds(arr, idx, expr)]);
+      }
+      case "arrayLiteral": {
+        const elements: TypedValue[] = [];
+        for (const el of expr.elements) elements.push(cloneValue(yield* this.eval(el)));
+        return { type: `arr:${elements[0].type}:${elements.length}`, value: elements };
+      }
       case "unary": return yield* this.evalUnary(expr);
       case "binary": return yield* this.evalBinary(expr);
       case "call": return yield* this.evalCall(expr);
@@ -538,7 +593,11 @@ class Interpreter {
   private *evalBuiltin(name: string, args: TypedValue[], line: number, column: number): Generator<YieldMsg, TypedValue | undefined> {
     switch (name) {
       case "len": {
-        const s = this.deref(args[0]).value as string;
+        const arg = this.deref(args[0]);
+        if (arg.type.startsWith("arr:")) {
+          return { type: "i64", value: BigInt((arg.value as TypedValue[]).length) };
+        }
+        const s = arg.value as string;
         return { type: "i64", value: BigInt(encoder.encode(s).length) };
       }
       case "sha256": {

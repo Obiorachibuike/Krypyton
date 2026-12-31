@@ -1,4 +1,4 @@
-# Krypton Language Specification — v0.3
+# Krypton Language Specification — v0.4
 
 Status: describes the implemented v0.3.0 compiler. Anything marked
 "planned" is not accepted by the compiler. The historical v0.1 draft
@@ -33,7 +33,7 @@ channels (§9).
   syntax. `spawn` may not be used as an identifier.
 - Semicolons are optional statement terminators.
 
-## 3. Grammar (EBNF, v0.3 additions marked *)
+## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4)
 
 ```ebnf
 program       = { declaration | statement } EOF ;
@@ -49,7 +49,7 @@ statement     = declarationStmt | sayStmt | assignment | callStmt
 declarationStmt = ("let" | "const") identifier [ ":" type ] "=" expr [";"] ;
 sayStmt       = "say" expr [";"] ;
 assignment    = place ("="|"+="|"-="|"*="|"/="|"%=") expr [";"] ;
-place         = identifier | place "." identifier | "*" place ;
+place         = identifier | place "." identifier† | place "[" expr "]"† | "*" place ;
 callStmt      = call [";"] ;
 ifStmt        = "if" expr block [ "else" block ] ;
 whileStmt     = "while" expr block ;
@@ -57,8 +57,9 @@ returnStmt    = "return" [ expr ] [";"] ;
 matchStmt*    = "match" expr "{" matchArm { matchArm } "}" ;
 matchArm*     = ( identifier "." identifier | "_" ) "=>" block ;
 block         = "{" { statement } "}" ;
-type          = primitive | identifier | "&" type | "&mut" type | chanType* ;
+type          = primitive | identifier | "&" type | "&mut" type | chanType* | arrayType† ;
 chanType*     = "chan" "<" type ">" ;
+arrayType†    = "[" type ";" number "]" ;
 expr          = logicalOr ;
 logicalOr     = logicalAnd { "||" logicalAnd } ;
 logicalAnd    = equality { "&&" equality } ;
@@ -68,9 +69,10 @@ additive      = multiplicative { ("+"|"-") multiplicative } ;
 multiplicative= unary { ("*"|"/"|"%") unary } ;
 unary         = ("-" | "!" | "*") unary | borrow | postfix ;
 borrow*       = ("&" | "&mut") unary ;   (* operand must be a place *)
-postfix       = primary { "." identifier | "(" [ expr { "," expr } ] ")" } ;
+postfix       = primary { "." identifier | "[" expr "]"† | "(" [ expr { "," expr } ] ")" } ;
 primary       = number | string | "true" | "false" | identifier
-              | structLiteral* | spawnExpr* | chanCreate* | "(" expr ")" ;
+              | structLiteral* | spawnExpr* | chanCreate* | arrayLiteral† | "(" expr ")" ;
+arrayLiteral† = "[" expr { "," expr } "]" ;
 structLiteral*= identifier "{" fieldInit { "," fieldInit } "}" ;
 fieldInit*    = identifier ":" expr ;
 spawnExpr*    = "spawn" identifier "(" [ expr { "," expr } ] ")" ;
@@ -88,6 +90,10 @@ for spawned-task handles (KRY3017).
 Concrete types are `i64`, `f64`, `string`, `bool`, and `void`, plus:
 
 - user `struct` and `enum` types by name;
+- fixed-size arrays `[T; N]` where `N` is a decimal integer literal
+  with `1 <= N <= 1000000` and `T` is any non-`void` type (KRY3031);
+  arrays nest (`[[i64; 2]; 3]`) and may appear as struct fields,
+  parameters, and return types;
 - references `&T` (shared) and `&mut T` (mutable/exclusive);
 - channels `chan<T>` where `T` is `i64`, `f64`, or `bool` (KRY3029);
 - `task`, the handle returned by `spawn`.
@@ -223,6 +229,20 @@ name collisions are ordinary duplicate-declaration errors.
   compares contents. `+` on strings is not supported (KRY3002)
   because owned-string concatenation semantics are not yet
   implemented.
+- Array indexing is bounds-checked in every engine: an index `< 0`
+  or `>= N` throws **KRY5006** in the interpreter and aborts the
+  program in native builds (the C backend prints `Krypton runtime
+  error: array index out of bounds` to stderr and calls `abort()`;
+  the LLVM backend branches to `call void @abort()`). The check is
+  emitted for every indexing operation, constant or not. `len(array)` is the fixed
+  length `N`; `len(string)` remains the byte length.
+- Array literals `[a, b, c]` infer `[T; 3]` from their elements and
+  require a single element type (KRY3004); an empty literal has no
+  element type and is rejected (KRY3031) — annotate the declaration
+  and initialize differently if an empty collection is needed (none
+  exists yet; see Planned). Moving a non-Copy element out of an
+  array is rejected (KRY4011); Copy elements copy, and whole arrays
+  move/copy as values.
 - `say` prints a newline-terminated line: integers in decimal,
   `true`/`false` for bools, enum variant names for enums, the string
   contents for strings. Floats use `%g` in native code (6 significant
@@ -244,10 +264,10 @@ redefine built-ins (KRY3017). See STANDARD-LIBRARY.md. `sha256` and
 all concurrency built-ins require the standard runtime profile
 (KRY3101 under `--runtime minimal`).
 
-## 12. Planned (not in v0.3)
+## 12. Planned (not in v0.4)
 
-Generics, closures, arrays/collections, string concatenation,
-reference-typed struct fields, string/other channel element types,
-error types (`Result`), iterators, FFI `unsafe` blocks, drop/free
-semantics, WebAssembly and smart-contract targets. Ordering and
-details: ROADMAP.md.
+Generics, closures, dynamic collections (vectors/maps/sets beyond
+fixed-size arrays), string concatenation, reference-typed struct
+fields, string/other channel element types, error types (`Result`),
+iterators, FFI `unsafe` blocks, drop/free semantics, WebAssembly
+and smart-contract targets. Ordering and details: ROADMAP.md.

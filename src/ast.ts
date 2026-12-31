@@ -38,6 +38,8 @@ export type Expr =
   | { kind: "structLiteral"; typeName: string; fields: { name: string; value: Expr; line: number; column: number }[]; line: number; column: number }
   | { kind: "binary"; operator: BinaryOperator; left: Expr; right: Expr; line: number; column: number }
   | { kind: "call"; callee: string; args: Expr[]; line: number; column: number }
+  | { kind: "index"; object: Expr; index: Expr; line: number; column: number }
+  | { kind: "arrayLiteral"; elements: Expr[]; line: number; column: number }
   | { kind: "spawn"; name: string; args: Expr[]; line: number; column: number }
   | { kind: "chanCreate"; elem: string; line: number; column: number };
 

@@ -1,4 +1,4 @@
-# Type system (v0.3)
+# Type system (v0.4)
 
 Krypton is statically typed with local inference. Every expression
 has a concrete type after checking; there is no dynamic typing and no
@@ -18,6 +18,7 @@ implicit conversion except the promotions below.
 | `enum Name` | user unit-enum type (no payloads in v0.3) | Copy |
 | `&T` | shared reference to a place of type `T` | Copy |
 | `&mut T` | mutable (exclusive) reference to a place of type `T` | Move-only |
+| `[T; N]` | fixed-size array, `1 ≤ N ≤ 1000000`, `T` any non-`void` type (KRY3031); nests | Copy iff `T` is Copy |
 | `chan<T>` | channel handle; `T` ∈ {`i64`, `f64`, `bool`} (KRY3029) | Move-only |
 | `task` | handle returned by `spawn`; consumed by `join` | Move-only |
 
@@ -43,6 +44,16 @@ implicit conversion except the promotions below.
   `T` is the place's type. Dereferencing `*r` has the pointee type.
   Field access `place.field` has the declared field type, through
   references as well as owned structs.
+- An array literal `[a, b, c]` has type `[T; 3]` where `T` is the
+  elements' common type; mixed element types are KRY3004 and an
+  empty literal is KRY3031. Indexing `arr[i]` requires an array
+  (KRY3002 otherwise) and an `i64` index (KRY3004), and has the
+  element type through references as well as owned arrays.
+  Assigning to `arr[i]`, fields of elements (`arr[i].x`), and
+  borrowing elements (`&mut arr[i]`) all work as places; moving a
+  non-Copy element out is KRY4011. A struct containing an array
+  field whose element (transitively) contains the struct itself is
+  rejected as infinitely sized (KRY3020).
 - `chan<T>()` has type `chan<T>`; `spawn f(args)` has type `task`
   (the target must be a `void` function, KRY3030; reference
   arguments are rejected, KRY4014).
@@ -62,8 +73,10 @@ they may execute zero times).
 
 ## Built-in function typing
 
-`len(string) -> i64`, `sha256(string) -> string` (both borrow their
-argument), `abs`/`min`/`max` preserve their numeric argument type(s)
+`len(string) -> i64` (byte length) and `len([T; N]) -> i64` (the
+fixed length `N`, also through a reference), `sha256(string) ->
+string` (both string built-ins borrow their argument),
+`abs`/`min`/`max` preserve their numeric argument type(s)
 (`min`/`max` require both arguments to have the same numeric type),
 the casts `i64(x)`/`f64(x)`, and the concurrency built-ins
 `send(chan<T>, T) -> void`, `recv(chan<T>) -> T`, `dup(chan<T>) ->
@@ -73,8 +86,9 @@ be redefined (KRY3017) or shadowed by variables/parameters (KRY3003).
 
 ## Error model
 
-There are no user-defined error types in v0.3. Failures are compile
+There are no user-defined error types in v0.4 yet. Failures are compile
 errors (with codes and locations) or, in the interpreter, runtime
 `KryptonError`s (division by zero KRY5001, recursion limit KRY5002,
-non-finite cast KRY5004, deadlock KRY5005). A `Result`/`Option`-style
+non-finite cast KRY5004, deadlock KRY5005, array index out of bounds
+KRY5006). A `Result`/`Option`-style
 error model is planned with the standard library; see ROADMAP.md.

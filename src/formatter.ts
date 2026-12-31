@@ -36,6 +36,8 @@ function exprText(expr: Expr, parentPrecedence = 0): string {
     case "spawn": return `spawn ${expr.name}(${expr.args.map((a) => exprText(a)).join(", ")})`;
     case "chanCreate": return `chan<${expr.elem}>()`;
     case "field": return `${exprText(expr.object, 8)}.${expr.name}`;
+    case "index": return `${exprText(expr.object, 8)}[${exprText(expr.index)}]`;
+    case "arrayLiteral": return `[${expr.elements.map((e) => exprText(e)).join(", ")}]`;
     case "structLiteral":
       return `${expr.typeName} { ${expr.fields.map((f) => `${f.name}: ${exprText(f.value)}`).join(", ")} }`;
     case "reference": {

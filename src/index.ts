@@ -3,7 +3,7 @@ import { tokenize } from "./lexer";
 import { Parser } from "./parser";
 import { checkProgram } from "./semantic";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 export { tokenize } from "./lexer";
 export { Parser } from "./parser";
