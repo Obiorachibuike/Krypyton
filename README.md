@@ -133,7 +133,10 @@ that, again additively.
   and v0.3 (run
   [53015039988](https://github.com/Obiorachibuike/Krypyton/actions/runs/53015039988))
   both concluded `success`, including native execution of the v0.3
-  struct/enum/reference IR.
+  struct/enum/reference IR. The v0.4 array work (commit `235cdc6`)
+  additionally passed run
+  [53020363800](https://github.com/Obiorachibuike/Krypyton/actions/runs/53020363800),
+  including the clang-built `tests/arrays.test.cjs` corpus.
 - Native C-backend executables match the interpreter on the shared
   corpora in `tests/backends.test.cjs`, `tests/borrowing.test.cjs`,
   `tests/concurrency.test.cjs` (real pthreads; deterministic

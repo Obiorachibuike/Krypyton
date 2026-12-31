@@ -217,8 +217,11 @@ zip and the repo could not be built or tested as checked out.
   failed** (176 total), the skip again being local Clang absence.
   New suite: `tests/arrays.test.cjs` (21 tests) covering
   all-engine conformance (interpreter = C locally; the LLVM native
-  cases execute in CI where Clang is installed), IR/C shape
-  assertions, checker rejections (KRY3002/KRY3004/KRY3031/KRY4011),
+  cases execute in CI where Clang is installed — run
+  [53020363800](https://github.com/Obiorachibuike/Krypyton/actions/runs/53020363800)
+  passed on `235cdc6`, including the clang-built array corpus),
+  IR/C shape assertions, checker
+  rejections (KRY3002/KRY3004/KRY3031/KRY4011),
   interpreter KRY5006, and the native C abort.
 
 ## Known limitations (do not paper over these)
