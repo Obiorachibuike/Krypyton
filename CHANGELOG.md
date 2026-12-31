@@ -51,7 +51,8 @@ LSP/debugger, WASM/smart-contract target, or Cranelift codegen.
 Native string allocations are not freed (no drop semantics yet),
 variable division by zero is undefined behaviour natively, and the
 LLVM backend was not natively executed in the development sandbox
-(no Clang). See IMPLEMENTATION-STATUS.md.
+(no Clang there; GitHub Actions run 53008822582 with Clang passed
+instead). See IMPLEMENTATION-STATUS.md.
 
 ## 0.1.0 — historical (ChibuScript snapshot)
 
