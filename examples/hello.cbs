@@ -1,0 +1,2 @@
+# Legacy extension: .cbs files from the ChibuScript v0.1 snapshot keep working.
+say "Hello from Krypton!";

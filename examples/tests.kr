@@ -1,0 +1,12 @@
+# Run with: krypton test examples/tests.kr
+fn double_it(x: i64) -> i64 {
+  return x * 2;
+}
+
+fn test_double_it() -> bool {
+  return double_it(21) == 42;
+}
+
+fn test_sha256_known_vector() -> bool {
+  return sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+}

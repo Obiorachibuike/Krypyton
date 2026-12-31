@@ -1,0 +1,19 @@
+fn fib(n: i64) -> i64 {
+  if n < 2 {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+fn sum_to(limit: i64) -> i64 {
+  let total: i64 = 0;
+  let i: i64 = 1;
+  while i <= limit {
+    total += i;
+    i += 1;
+  }
+  return total;
+}
+
+say fib(15);
+say sum_to(100);
