@@ -21,8 +21,9 @@ native execution with tests, per IMPLEMENTATION-STATUS.md.
    constant folding (with the division-by-zero cases decided),
    dead-code elimination in native output.
 6. **LLVM backend** — 🔶 v0.2 emitter complete for the language
-   subset and textually tested; native execution pending a
-   Clang-equipped CI run. Then: `-O` levels verified, debug info.
+   subset; native execution verified in GitHub Actions (run
+   53008822582, Ubuntu + Clang). Remaining: macOS/Windows runners,
+   `-O` level verification, debug info.
 7. **Cranelift backend** — ⬜ scaffold only (KRY9001). Blocked on a
    Rust toolchain environment; protocol frozen before code.
 8. **Runtime/standard library** — 🔶 v0.2 built-ins + SHA-256 C

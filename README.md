@@ -103,10 +103,13 @@ still passes. New code should use the `.kr` extension and the
 
 ## Verification snapshot (2026-12-31)
 
-- `npm test`: **55 passed, 1 skipped, 0 failed** (56 total; the skipped test is
-  the LLVM native-conformance run, because Clang is not installed in
-  the development sandbox; the C-backend native conformance run
-  executes and passes).
+- `npm test` in the development sandbox: **55 passed, 1 skipped, 0
+  failed** (56 total; the skipped test is the LLVM native-conformance
+  run, because Clang is not installed in the sandbox). In GitHub
+  Actions (`.github/workflows/ci.yml`, which installs Clang) the same
+  commit passes with the LLVM native test included — run
+  [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582)
+  at commit `d787eb0` concluded `success`.
 - Native C-backend executables match the interpreter on the shared
   conformance corpus in `tests/backends.test.cjs`.
 - Micro-benchmark (`node bench/benchmark.cjs 200000`): interpreter

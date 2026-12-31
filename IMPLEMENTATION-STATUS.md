@@ -116,8 +116,10 @@ zip and the repo could not be built or tested as checked out.
 4. i64 overflow wraps natively but not in the interpreter (`bigint`).
 5. Float printing differs in precision between interpreter (JS) and
    native (`%g`).
-6. LLVM backend not natively executed in the v0.2 sandbox (no Clang);
-   Cranelift not implemented at all; WebAssembly not implemented.
+6. LLVM backend not natively executed in the v0.2 sandbox (no Clang;
+   verified in GitHub Actions instead — see above) and not yet run on
+   macOS/Windows; Cranelift not implemented at all; WebAssembly not
+   implemented.
 7. No blockchain/smart-contract/cybersecurity libraries beyond the
    SHA-256 primitive and the security properties of the compiler
    itself. Those docs describe design directions, not shipped code.

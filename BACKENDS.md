@@ -6,7 +6,7 @@ conformance corpus in `tests/backends.test.cjs`:
 
 | Backend | How | Toolchain needed | Verified natively? |
 |---|---|---|---|
-| LLVM (`--backend llvm`, default) | TypeScript emits textual LLVM IR (opaque pointers); CLI invokes `clang` to build the executable, linking `runtime/krypton_runtime.c` | Clang 17+ | **Not in the v0.2 sandbox** (no Clang installed): IR generation is unit-tested textually, and the native conformance test is reported as *skipped*, not passed. Run `npm test` in a Clang environment to verify. |
+| LLVM (`--backend llvm`, default) | TypeScript emits textual LLVM IR (opaque pointers); CLI invokes `clang` to build the executable, linking `runtime/krypton_runtime.c` | Clang 17+ | **Yes, in CI**: the v0.2 sandbox has no Clang (the test is reported *skipped* there, not passed), but GitHub Actions run [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582) installed Clang and concluded `success` at commit `d787eb0`, which includes building and running the LLVM conformance corpus. macOS/Windows runners are not yet in the matrix. |
 | C (`--backend c`) | TypeScript emits C11; CLI invokes `cc` (`$CC` respected) with `-fwrapv`, linking the runtime | any C11 compiler | **Yes**: GCC 12.2 in the sandbox built and ran the full conformance corpus with output identical to the interpreter, including SHA-256 vectors. |
 | Cranelift (`--backend cranelift`) | planned Rust helper | Rust + Cranelift crates | **No**: the TS adapter throws KRY9001 and the Rust helper under `backends/cranelift-helper/` is a scaffold that exits. Its crate versions are unverified (no Rust toolchain was available). |
 
