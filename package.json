@@ -1,0 +1,16 @@
+{
+  "name": "krypton",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Krypton language toolchain — TypeScript front end with native compiler backends",
+  "type": "commonjs",
+  "bin": { "krypton": "dist/cli.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "run": "node dist/cli.js run",
+    "emit:llvm": "node dist/cli.js emit-llvm"
+  },
+  "devDependencies": { "typescript": "^5.8.0" },
+  "engines": { "node": ">=20" }
+}

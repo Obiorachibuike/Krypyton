@@ -1,0 +1,5 @@
+# SHA-256 is a standardized hash (FIPS 180-4) provided by the runtime.
+# It is a building block for hashing data (for example transaction
+# payloads in blockchain tooling); this example is not a blockchain.
+say sha256("abc");
+say len("Krypton");

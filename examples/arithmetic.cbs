@@ -1,0 +1,6 @@
+let price: number = 1200
+let quantity = 3
+let total = price * quantity
+say "Total units calculated:"
+say total
+say (10 + 5) * 2
