@@ -1,12 +1,13 @@
 # Blockchain development in Krypton — design status
 
-**Status: design only, with one shipped primitive.** As of v0.2
+**Status: design only, with one shipped primitive.** As of v0.3
 there is no blockchain node, wallet, P2P layer, RPC service, or
 consensus code in Krypton, and none should be claimed. What exists
 today that blockchain work will build on:
 
-- A statically typed, compiled language with an ownership checker
-  (moves are verified at compile time; see OWNERSHIP-AND-BORROWING.md).
+- A statically typed, compiled language with an ownership and
+  borrowing checker (moves/borrows are verified at compile time;
+  see OWNERSHIP-AND-BORROWING.md).
 - `sha256(string) -> string` (FIPS 180-4 SHA-256) implemented from
   the specification in the shared C runtime and in the interpreter,
   testable against known vectors (`examples/sha256.kr`). Hashing is
@@ -48,5 +49,5 @@ today that blockchain work will build on:
   contract-facing work; the current wrapping `i64` semantics are
   explicitly **not** contract-grade arithmetic.
 - No code in this repository is blockchain software today. Anyone
-  describing Krypton as supporting smart contracts or nodes in v0.2
+  describing Krypton as supporting smart contracts or nodes in v0.3
   is overstating the implementation.

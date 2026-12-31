@@ -1,10 +1,9 @@
 import { BinaryOperator, Expr, Program, Statement } from "./ast";
 
 /**
- * Deterministic formatter for the v0.2 grammar. The output is produced
- * from the AST (not by rewriting token text), so string contents and
- * comments are not mangled by spacing rules; comments are not retained
- * by the lexer and therefore are dropped by formatting.
+ * Deterministic formatter for the v0.3 grammar. Produced from the AST
+ * (not token text), so string contents are not mangled; comments are
+ * dropped because the lexer does not retain them.
  */
 const PRECEDENCE: Record<BinaryOperator, number> = {
   "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4,
@@ -34,9 +33,19 @@ function exprText(expr: Expr, parentPrecedence = 0): string {
     case "bool": return expr.value ? "true" : "false";
     case "variable": return expr.name;
     case "call": return `${expr.callee}(${expr.args.map((a) => exprText(a)).join(", ")})`;
+    case "spawn": return `spawn ${expr.name}(${expr.args.map((a) => exprText(a)).join(", ")})`;
+    case "chanCreate": return `chan<${expr.elem}>()`;
+    case "field": return `${exprText(expr.object, 8)}.${expr.name}`;
+    case "structLiteral":
+      return `${expr.typeName} { ${expr.fields.map((f) => `${f.name}: ${exprText(f.value)}`).join(", ")} }`;
+    case "reference": {
+      const inner = exprText(expr.operand, 7);
+      const text = expr.mutable ? `&mut ${inner}` : `&${inner}`;
+      return 7 < parentPrecedence ? `(${text})` : text;
+    }
     case "unary": {
       const inner = exprText(expr.operand, 7);
-      const text = expr.operator === "-" ? `-${inner}` : `!${inner}`;
+      const text = expr.operator === "!" ? `!${inner}` : expr.operator === "-" ? `-${inner}` : `*${inner}`;
       return 7 < parentPrecedence ? `(${text})` : text;
     }
     case "binary": {
@@ -59,7 +68,7 @@ function stmtText(stmt: Statement, indent: number, lines: string[]): void {
       lines.push(`${pad}say ${exprText(stmt.value)};`);
       return;
     case "assignment":
-      lines.push(`${pad}${stmt.name} ${stmt.operator} ${exprText(stmt.value)};`);
+      lines.push(`${pad}${exprText(stmt.target)} ${stmt.operator} ${exprText(stmt.value)};`);
       return;
     case "expression":
       lines.push(`${pad}${exprText(stmt.value)};`);
@@ -89,11 +98,37 @@ function stmtText(stmt: Statement, indent: number, lines: string[]): void {
       lines.push(`${pad}}`);
       return;
     }
+    case "match": {
+      lines.push(`${pad}match ${exprText(stmt.subject)} {`);
+      for (const arm of stmt.arms) {
+        const pat = arm.pattern ? `${arm.pattern.enumName}.${arm.pattern.variant}` : "_";
+        lines.push(`${pad}  ${pat} => {`);
+        for (const s of arm.body) stmtText(s, indent + 2, lines);
+        lines.push(`${pad}  }`);
+      }
+      lines.push(`${pad}}`);
+      return;
+    }
   }
 }
 
 export function formatProgram(program: Program): string {
   const lines: string[] = [];
+  for (const imp of program.imports) lines.push(`import ${quote(imp.path)};`);
+  if (program.imports.length && (program.structs.length || program.enums.length || program.functions.length || program.statements.length)) {
+    lines.push("");
+  }
+  program.structs.forEach((s, i) => {
+    if (i > 0) lines.push("");
+    const fields = s.fields.map((f) => `${f.name}: ${f.type.name}`).join(", ");
+    lines.push(`struct ${s.name} { ${fields} }`);
+  });
+  if (program.structs.length && (program.enums.length || program.functions.length)) lines.push("");
+  program.enums.forEach((e, i) => {
+    if (i > 0) lines.push("");
+    lines.push(`enum ${e.name} { ${e.variants.map((v) => v.name).join(", ")} }`);
+  });
+  if (program.enums.length && program.functions.length) lines.push("");
   program.functions.forEach((fn, index) => {
     if (index > 0) lines.push("");
     const params = fn.params.map((p) => `${p.name}: ${p.type.name}`).join(", ");

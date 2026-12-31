@@ -8,16 +8,18 @@ forensics tooling, and security automation for authorized testing,
 defense, and research. No offensive/exploit capability is part of
 the language design.
 
-## What exists in v0.2
+## What exists in v0.3
 
 Language/toolchain properties (verified by the test suite):
 
 - **No unsafe surface**: no raw pointers, manual allocation/free,
   indexing, or `unsafe` blocks; buffer overflow, use-after-free,
-  and double-free have no syntax in safe code. Ownership moves are
-  checked (KRY4001) and `const` is enforced (KRY3009). Borrowing and
-  drop semantics are not yet implemented — see
-  OWNERSHIP-AND-BORROWING.md for the precise, limited claim.
+  and double-free have no syntax in safe code. Ownership moves and
+  borrowing are checked (KRY4001–KRY4014: conflicting borrows,
+  use-after-move, write-through-shared, dangling references,
+  cross-thread references) and `const` is enforced (KRY3009). Drop/
+  free semantics are not yet implemented (native allocations leak)
+  — see OWNERSHIP-AND-BORROWING.md for the precise, limited claim.
 - **Format-string bug fixed**: `say` on a string uses `"%s\n"` as
   the printf format in native code; user-controlled `%` sequences
   are data, tested explicitly (`say "%s %d %%n"`).
@@ -45,8 +47,10 @@ Language/toolchain properties (verified by the test suite):
   for crypto, published test vectors.
 - Static security analyses for the compiler itself: integer-error
   and resource-exhaustion linting, unsafe-deserialization rejection
-  by construction (no implicit object reconstruction), and audit
-  tooling for project dependencies once a package manager exists.
+  by construction (no implicit object reconstruction), and deeper
+  audit tooling for project dependencies (v0.3 ships a
+  local-paths-only `krypton audit` plus lockfiles; registries and
+  vulnerability databases do not exist yet).
 - Binary-inspection and log-analysis example tools, written in
   Krypton, as the proving ground for the io/fs modules they need.
 

@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.3.0 — 2026-12-31
+
+The ownership/borrowing release: Krypton now rejects unsafe memory
+operations at compile time, and grows structs/enums/modules,
+runtime profiles, native concurrency, a package manager, and editor
+tooling. Additive over 0.2.0 — v0.2 programs keep their meaning.
+
+- **Borrowing ownership engine** (`src/semantic.ts`): `&place` /
+  `&mut place` borrowing with non-lexical (last-use) regions and
+  place-based targets (variables, fields, `*r`). The checker
+  rejects conflicting borrows (KRY4002/KRY4003), move/assign/read
+  while borrowed (KRY4004–KRY4006), writes through shared
+  references (KRY4007), use of moved `&mut` (KRY4008), `&mut` of
+  `const` (KRY4009), dangling returns (KRY4010), field moves
+  (KRY4011), and invalid targets (KRY4013). Copy = scalars, enums,
+  shared refs, all-Copy structs; `string`, `&mut`, `chan`, `task`,
+  non-Copy structs are move-only. Documented in
+  OWNERSHIP-AND-BORROWING.md with valid/invalid examples.
+- **Structs, enums, `match`**: record declarations and literals,
+  field access/assignment, unit enums, exhaustive `match`
+  (KRY3021–KRY3028). Implemented in the interpreter, LLVM
+  (GEP places), and C backends.
+- **Modules**: `import "file.kr";` (`src/loader.ts`) merges
+  declarations only, loads each file once, rejects cycles/missing
+  files (KRY2005).
+- **Runtime profiles**: `--runtime minimal|standard` (`--profile`
+  alias) enforced in the checker across all engines. Minimal
+  rejects `sha256` and concurrency (KRY3101) and links no runtime
+  objects; standard links `runtime/krypton_runtime.c`.
+- **Native concurrency**: `spawn f(args) -> task`, `chan<T>()`
+  (`i64`/`f64`/`bool`), `send`/`recv`/`dup`/`join`. Arguments are
+  transferred by value; references may not cross threads (KRY4014);
+  spawned functions must return `void` (KRY3030). Interpreter:
+  cooperative generator scheduler with deadlock detection
+  (KRY5005). C backend: real pthreads. LLVM backend: loud KRY3102
+  rejection for now.
+- **Cranelift plan protocol**: `krypton emit-cranelift` emits the
+  frozen `krypton-cranelift-plan-v1` JSON; the Rust helper
+  validates the marker and exits 2. Building the helper needs a
+  Rust toolchain/crates.io (absent in the dev sandbox), so this is
+  explicitly **not** code generation yet (KRY9001 unchanged).
+- **Package manager** (`src/package.ts`): `krypton.toml` +
+  `krypton.lock`; `krypton add <path>` / `remove` / `update` /
+  `audit` for **local path dependencies** (no registry yet).
+- **LSP**: `krypton lsp` runs a stdio language server
+  (diagnostics with KRY codes, hover, document symbols).
+- **Benchmarks**: `bench/benchmark.cjs` is now cross-language
+  (Krypton interpreter/C/LLVM vs C/Rust/Go, identical workload,
+  result-verified medians). Sandbox: interpreter ~138 ms, Krypton-C
+  ~2.2 ms, hand-C ~1.9 ms (200k iterations, incl. startup);
+  LLVM/Rust/Go rows skipped there (no toolchains) — no comparative
+  claim made.
+- Tests: 115 total (114 passed, 1 skipped without Clang). New
+  suites: borrowing, modules, concurrency, profiles, LSP, package
+  manager. The new tests caught and fixed a real checker bug
+  (rebinding a reference variable mis-rejected as KRY4007).
+- Examples: `examples/borrowing.kr`, `examples/concurrency.kr`,
+  `examples/modules/`.
+
+### Known limitations of 0.3.0
+
+No drop/free (native allocations leak — moves are compile-time
+discipline only), no generics/closures/collections/string
+concatenation/reference struct fields, no LLVM-backend concurrency
+(KRY3102), no Cranelift codegen (protocol + scaffold only), no
+registry/publishing, no WASM/blockchain implementation. The v0.3
+LLVM structural changes are sandbox-tested textually and await CI
+re-verification with Clang. See IMPLEMENTATION-STATUS.md.
+
 ## 0.2.0 — 2026-12-31
 
 First release built from real sources in the repository (previously

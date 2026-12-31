@@ -3,12 +3,14 @@ import { tokenize } from "./lexer";
 import { Parser } from "./parser";
 import { checkProgram } from "./semantic";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 export { tokenize } from "./lexer";
 export { Parser } from "./parser";
 export { checkProgram, checkProgramDetailed, BUILTIN_NAMES } from "./semantic";
-export type { CheckResult } from "./semantic";
+export type { CheckResult, CheckOptions } from "./semantic";
+export { loadProgramFromFile } from "./loader";
+export { emitCraneliftPlan } from "./craneliftPlan";
 export { interpret, runTests } from "./interpreter";
 export { emitLLVM } from "./llvm";
 export { emitC } from "./cbackend";
@@ -16,10 +18,11 @@ export { formatProgram } from "./formatter";
 export { KryptonError, ChibuError } from "./token";
 export type { KryptonError as KryptonErrorType } from "./token";
 export { createBackend, LLVMBackend, CBackend, CraneliftBackend } from "./backend";
-export type { BackendArtifact, BackendName, BuildOptions, NativeBackend } from "./backend";
+export type { BackendArtifact, BackendName, BuildOptions, NativeBackend, RuntimeProfile } from "./backend";
 export type {
-  AssignmentOperator, BinaryOperator, Expr, FunctionDecl, Parameter,
-  Program, ResolvedType, Statement, TypeName, TypeRef, UnaryOperator,
+  AssignmentOperator, BinaryOperator, EnumDecl, Expr, FunctionDecl, ImportDecl,
+  MatchArm, Parameter, Program, ResolvedType, Statement, StructDecl, StructField,
+  TypeName, TypeRef, UnaryOperator,
 } from "./ast";
 
 /** Parse and statically check a source string. */

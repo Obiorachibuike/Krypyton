@@ -1,0 +1,4 @@
+import "mathx.kr";
+
+say triple(14);
+say is_even(42);

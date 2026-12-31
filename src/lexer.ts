@@ -3,11 +3,12 @@ import { KryptonError, Token, TokenKind } from "./token";
 const keywords: Record<string, TokenKind> = {
   let: "let", const: "const", say: "say", true: "true", false: "false",
   fn: "fn", if: "if", else: "else", while: "while", return: "return", mut: "mut",
+  struct: "struct", enum: "enum", import: "import", match: "match", spawn: "spawn",
 };
 
 const twoChar: Record<string, TokenKind> = {
   "==": "equalEqual", "!=": "bangEqual", "<=": "lessEqual", ">=": "greaterEqual",
-  "&&": "andAnd", "||": "orOr", "->": "arrow",
+  "&&": "andAnd", "||": "orOr", "->": "arrow", "=>": "fatArrow",
   "+=": "plusEqual", "-=": "minusEqual", "*=": "starEqual", "/=": "slashEqual", "%=": "percentEqual",
 };
 
@@ -15,7 +16,7 @@ const single: Record<string, TokenKind> = {
   ":": "colon", ";": "semicolon", "=": "equal", "+": "plus", "-": "minus",
   "*": "star", "/": "slash", "%": "percent", "(": "leftParen", ")": "rightParen",
   "{": "leftBrace", "}": "rightBrace", ",": "comma",
-  "<": "less", ">": "greater", "!": "bang",
+  "<": "less", ">": "greater", "!": "bang", "&": "amp", ".": "dot",
 };
 
 export function tokenize(source: string): Token[] {
@@ -78,8 +79,8 @@ export function tokenize(source: string): Token[] {
     const pair = source.slice(i, i + 2);
     const pairKind = twoChar[pair];
     if (pairKind) { i += 2; column += 2; push(pairKind, start, startLine, startColumn); continue; }
-    if (ch === "&" || ch === "|") {
-      throw new KryptonError(`Unexpected character '${ch}' (use '${ch}${ch}' for the logical operator)`, line, column, "KRY1001");
+    if (ch === "|") {
+      throw new KryptonError(`Unexpected character '${ch}' (use '||' for the logical operator)`, line, column, "KRY1001");
     }
     const kind = single[ch];
     if (kind) { i++; column++; push(kind, start, startLine, startColumn); continue; }

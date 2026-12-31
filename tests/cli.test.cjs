@@ -79,7 +79,7 @@ test('cli build --backend cranelift fails cleanly with KRY9001', () => {
 });
 
 test('cli version and help', () => {
-  assert.match(cli(['version']).stdout, /krypton 0\.2\.0/);
+  assert.match(cli(['version']).stdout, /krypton 0\.3\.0/);
   const help = cli(['help']);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /Usage: krypton/);

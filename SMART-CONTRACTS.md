@@ -2,7 +2,7 @@
 
 **Status: design direction only. There is no smart-contract target,
 compiler mode, ABI, deployment tooling, or execution environment in
-v0.2, and compiling a Krypton program today produces an ordinary
+v0.3, and compiling a Krypton program today produces an ordinary
 native executable — never a contract. A program that compiles is
 not thereby secure, on any chain.**
 

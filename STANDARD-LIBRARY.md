@@ -1,9 +1,12 @@
-# Standard library (v0.2 reality)
+# Standard library (v0.3 reality)
 
-There is no module/import system yet, so the "standard library" in
-v0.2 is a small set of built-in functions available in every file,
-implemented identically by the interpreter, the LLVM backend, and
-the C backend (native implementations link `runtime/krypton_runtime.c`).
+The v0.3 "standard library" is a set of built-in functions and
+concurrency constructs available in every file, implemented by the
+interpreter and the C backend (and, except where noted, the LLVM
+backend). There is file-level module support via `import`
+(declarations are merged across files; see LANGUAGE-SPEC.md §8), but
+no packaged library modules yet beyond what a project writes itself
+and references with the package manager.
 
 ## Implemented built-ins
 
@@ -11,10 +14,20 @@ the C backend (native implementations link `runtime/krypton_runtime.c`).
 |---|---|---|---|
 | `say` | statement | print value + newline | keyword, not a function. Strings are printed with a `%s` format in native code, never as the format string. |
 | `len` | `len(string) -> i64` | byte length (UTF-8 bytes, matching C `strlen`) | borrows its argument |
-| `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; result is a runtime allocation that v0.2 does not free (documented leak per call) |
+| `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; **standard profile only** (KRY3101 in minimal); result is a runtime allocation that is not freed (documented leak per call) |
 | `abs` | `abs(i64)->i64`, `abs(f64)->f64` | absolute value | `abs` of the most-negative i64 wraps natively |
 | `min`, `max` | two args of the same numeric type | smaller/larger argument; arguments evaluated once | same-type requirement is enforced (KRY3004) |
 | `i64(x)`, `f64(x)` | numeric casts | `f64`→`i64` truncates toward zero; `i64`→`f64` converts | interpreter rejects non-finite→`i64` (KRY5004) |
+| `spawn f(args)` | expression → `task` | start `f` as a new task/thread; arguments transferred by value | target must be a declared `void` function (KRY3030/KRY3006); references rejected (KRY4014); standard profile only; **C backend only in v0.3** (KRY3102 on LLVM) |
+| `chan<T>()` | expression → `chan<T>` | create an unbounded FIFO channel | `T` ∈ {`i64`, `f64`, `bool`} (KRY3029); standard profile only |
+| `send` | `send(chan<T>, T) -> void` | enqueue a value; never blocks | borrows the channel |
+| `recv` | `recv(chan<T>) -> T` | dequeue the oldest value, blocking while empty | borrows the channel |
+| `dup` | `dup(chan<T>) -> chan<T>` | another handle to the same channel | borrows its argument; handles are never freed in native code, so this is a pointer copy there |
+| `join` | `join(task) -> void` | wait for a spawned task to finish | consumes the handle (KRY4001 on reuse) |
+
+All concurrency built-ins require the standard runtime profile
+(KRY3101 under `--runtime minimal`). Scheduling/interleaving order
+between tasks is unspecified; synchronize through channels.
 
 SHA-256 is implemented from the FIPS 180-4 specification in
 `runtime/krypton_runtime.c` and verified against known test vectors
@@ -24,12 +37,24 @@ the library yet.
 
 ## Runtime profiles
 
-The backend API carries a `runtime: "minimal" | "standard"` option
-from v0.1. In v0.2 the CLI always links the standard C runtime
-helpers; the profile does not yet change linking behaviour, and
-profile selection never changes language semantics. A real minimal
-profile (no SHA-256, no helpers beyond what is referenced) is
-planned once there is a module system to make inclusion selective.
+`--runtime minimal` / `--runtime standard` (aliases `--profile`)
+select between two profiles, enforced identically by the checker,
+the interpreter, and both native backends:
+
+- **standard** (default): everything above. Native C builds link
+  `runtime/krypton_runtime.c` (for `sha256`); concurrency builds
+  also link pthreads (native builds only — the interpreter
+  schedules tasks cooperatively on one thread).
+- **minimal**: `sha256` and all concurrency constructs are rejected
+  at compile time (KRY3101). `min`/`max`/`abs` are emitted as inline
+  helpers in generated code, so a minimal-profile program builds
+  and runs with **no runtime objects at all** (verified by a test
+  that compiles the generated C without the runtime file).
+  Intended for small/embedded programs that only need the core
+  language.
+
+Profile selection never changes the semantics of a program it
+accepts; it only restricts which features are available.
 
 ## Planned modules (not implemented — do not use)
 
@@ -41,7 +66,7 @@ planned once there is a module system to make inclusion selective.
 | io / fs / path / process / time | planned; blocked on the runtime ABI design |
 | network, TLS | planned (see CYBERSECURITY.md for the intended approach) |
 | crypto beyond SHA-256 (KDFs, signatures, DRBG) | planned; only standardized, audited constructions |
-| concurrency / sync / async | planned; needs the thread-safety analysis |
+| string/other channel element types, channel close/select | planned; v0.3 channels carry `i64`/`f64`/`bool` only |
 | serialization, database, testing frameworks | planned (`krypton test` with `test_*` functions exists today) |
 | blockchain, security tooling modules | planned; see BLOCKCHAIN-DEVELOPMENT.md / CYBERSECURITY.md |
 

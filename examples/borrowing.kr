@@ -1,0 +1,38 @@
+# Borrowing in practice: &mut gives a function exclusive write access,
+# & gives read access, and the owner cannot be used while borrowed.
+struct Point { x: i64, y: i64 }
+
+enum Dir { North, South, East, West }
+
+fn bump(p: &mut i64) -> void {
+  *p += 1;
+}
+
+fn get_x(pt: &Point) -> i64 {
+  return pt.x;
+}
+
+fn set_y(pt: &mut Point, v: i64) -> void {
+  pt.y = v;
+}
+
+let counter: i64 = 41;
+bump(&mut counter);
+say counter;
+
+let p: Point = Point { x: 3, y: 4 };
+p.x += 10;
+say get_x(&p);
+set_y(&mut p, 40);
+say p.y;
+
+let d: Dir = Dir.East;
+match d {
+  Dir.North => { say "North"; }
+  Dir.South => { say "South"; }
+  Dir.East => { say "East"; }
+  Dir.West => { say "West"; }
+}
+
+let label: string = "hello";
+say len(&label);

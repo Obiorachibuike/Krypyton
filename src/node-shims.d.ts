@@ -5,6 +5,7 @@ declare module "node:fs" {
   export function writeFileSync(path: string, data: string): void;
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null): number;
 }
 declare module "node:child_process" {
   export function spawnSync(
@@ -25,6 +26,10 @@ declare const process: {
   exitCode?: number;
   cwd(): string;
   env: Record<string, string | undefined>;
+  stdout: { write(data: string): void };
+};
+declare const Buffer: {
+  alloc(size: number): Uint8Array;
 };
 declare const __dirname: string;
 declare function require(id: string): any;

@@ -1,31 +1,46 @@
-import { Expr, FunctionDecl, Program, ResolvedType, Statement } from "./ast";
-import { checkProgram } from "./semantic";
+import { EnumDecl, Expr, FunctionDecl, Program, ResolvedType, Statement, StructDecl } from "./ast";
+import { checkProgram, isMutableRefType, refInfo, underlyingType } from "./semantic";
+import { KryptonError } from "./token";
 
 /**
- * LLVM IR emitter for Krypton v0.2.
+ * LLVM IR emitter for Krypton v0.3 (opaque pointers, LLVM 15+).
  *
- * Fixes over the v0.1 emitter: integer/float conversions are real
- * instructions (the old code spliced `sitofp ...` into operand position,
- * which is invalid IR), strings are printed with a "%s\n" format rather
- * than being used as the format string themselves (which allowed `%`
- * sequences in user strings to be interpreted by printf), string
- * equality compares contents via strcmp, booleans print as true/false,
- * and functions / control flow / short-circuit logical operators are
- * emitted with proper basic blocks and phi nodes.
- *
- * Requires an opaque-pointer LLVM (LLVM 15+ / Clang 17+ per the project
- * baseline) to turn the IR into a native executable.
+ * Structs are LLVM named types, unit enums are i64 tags (variant index),
+ * references are pointers to the borrowed slot (variables are already
+ * address-taken slots), and places (variables, fields, dereferences)
+ * are addressed with GEPs so `&x`, `*r`, `p.x`, and writes through
+ * `&mut` all share one addressing path.
  */
-
-type LlvmType = "i64" | "double" | "ptr" | "i1" | "void";
-
-const LLVM_TYPE: Record<ResolvedType, LlvmType> = {
-  i64: "i64", f64: "double", string: "ptr", bool: "i1", void: "void",
-};
 
 interface Operand { value: string; type: ResolvedType; }
 interface FnSig { params: ResolvedType[]; returnType: ResolvedType; }
 interface Slot { ptr: string; type: ResolvedType; }
+interface StructInfo { name: string; fields: { name: string; type: ResolvedType }[]; }
+interface EnumInfo { name: string; variants: string[]; }
+
+function llType(t: ResolvedType): string {
+  if (t.startsWith("&")) return "ptr";
+  if (t.startsWith("enum:")) return "i64";
+  if (t.startsWith("struct:")) return `%struct.${t.slice(7)}`;
+  switch (t) {
+    case "i64": return "i64";
+    case "f64": return "double";
+    case "string": return "ptr";
+    case "bool": return "i1";
+    default: return "void";
+  }
+}
+
+function resolveRawType(raw: string, structs: Set<string>, enums: Set<string>): ResolvedType {
+  const r = refInfo(raw);
+  const base = r ? r.inner : raw;
+  let resolved: string;
+  if (base === "number") resolved = "i64";
+  else if (structs.has(base)) resolved = `struct:${base}`;
+  else if (enums.has(base)) resolved = `enum:${base}`;
+  else resolved = base;
+  return r ? `${r.mutable ? "&mut " : "&"}${resolved}` : resolved;
+}
 
 class Builder {
   lines: string[] = ["entry:"];
@@ -60,17 +75,20 @@ class Builder {
 
   pushScope(): void { this.scopes.push(new Map()); }
   popScope(): void { this.scopes.pop(); }
+  bind(name: string, slot: Slot): void { this.scopes[this.scopes.length - 1].set(name, slot); }
 
-  bind(name: string, slot: Slot): void {
-    this.scopes[this.scopes.length - 1].set(name, slot);
-  }
-
-  lookup(name: string): Slot {
+  tryLookup(name: string): Slot | undefined {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
       const s = this.scopes[i].get(name);
       if (s) return s;
     }
-    throw new Error(`internal error: unbound variable ${name} in LLVM emitter`);
+    return undefined;
+  }
+
+  lookup(name: string): Slot {
+    const s = this.tryLookup(name);
+    if (!s) throw new Error(`internal error: unbound variable ${name} in LLVM emitter`);
+    return s;
   }
 }
 
@@ -79,8 +97,28 @@ class ModuleGen {
   private idCounter = 0;
   private strCounter = 0;
   sigs = new Map<string, FnSig>();
+  structs = new Map<string, StructInfo>();
+  enums = new Map<string, EnumInfo>();
 
   nextId(): number { return this.idCounter++; }
+
+  registerTypes(program: Program): void {
+    const structNames = new Set(program.structs.map((s) => s.name));
+    const enumNames = new Set(program.enums.map((e) => e.name));
+    for (const e of program.enums) this.enums.set(e.name, { name: e.name, variants: e.variants.map((v) => v.name) });
+    for (const s of program.structs) {
+      this.structs.set(s.name, {
+        name: s.name,
+        fields: s.fields.map((f) => ({ name: f.name, type: resolveRawType(f.type.name, structNames, enumNames) })),
+      });
+    }
+    for (const fn of program.functions) {
+      this.sigs.set(fn.name, {
+        params: fn.params.map((p) => resolveRawType(p.type.name, structNames, enumNames)),
+        returnType: resolveRawType(fn.returnType.name, structNames, enumNames),
+      });
+    }
+  }
 
   stringConstant(value: string): string {
     const name = `@.str${this.strCounter++}`;
@@ -92,33 +130,92 @@ class ModuleGen {
 
   convert(b: Builder, operand: Operand, target: ResolvedType): Operand {
     if (operand.type === target) return operand;
-    const out = b.temp();
     if (operand.type === "i64" && target === "f64") {
+      const out = b.temp();
       b.emit(`  ${out} = sitofp i64 ${operand.value} to double`);
-    } else if (operand.type === "f64" && target === "i64") {
-      b.emit(`  ${out} = fptosi double ${operand.value} to i64`);
-    } else {
-      return operand; // checker prevents other conversions
+      return { value: out, type: target };
     }
-    return { value: out, type: target };
+    if (operand.type === "f64" && target === "i64") {
+      const out = b.temp();
+      b.emit(`  ${out} = fptosi double ${operand.value} to i64`);
+      return { value: out, type: target };
+    }
+    return operand;
   }
 
-  load(b: Builder, slot: Slot): Operand {
+  load(b: Builder, ptr: string, type: ResolvedType): Operand {
     const out = b.temp();
-    b.emit(`  ${out} = load ${LLVM_TYPE[slot.type]}, ptr ${slot.ptr}`);
-    return { value: out, type: slot.type };
+    b.emit(`  ${out} = load ${llType(type)}, ptr ${ptr}`);
+    return { value: out, type };
   }
+
+  store(b: Builder, ptr: string, operand: Operand): void {
+    b.emit(`  store ${llType(operand.type)} ${operand.value}, ptr ${ptr}`);
+  }
+
+  // ---- place addressing ----
+
+  private isPlace(expr: Expr): boolean {
+    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*");
+  }
+
+  /** Address of the object a field is accessed through, plus its (underlying) type. */
+  private objectAddress(b: Builder, expr: Expr): { ptr: string; type: ResolvedType } {
+    if (expr.kind === "variable") {
+      const slot = b.lookup(expr.name);
+      if (slot.type.startsWith("&")) {
+        const loaded = this.load(b, slot.ptr, slot.type);
+        return { ptr: loaded.value, type: underlyingType(slot.type) };
+      }
+      return { ptr: slot.ptr, type: slot.type };
+    }
+    if (expr.kind === "unary" && expr.operator === "*") {
+      const op = this.genExpr(b, expr.operand);
+      return { ptr: op.value, type: underlyingType(op.type) };
+    }
+    const addr = this.addressOf(b, expr);
+    return { ptr: addr.ptr, type: underlyingType(addr.type) };
+  }
+
+  private addressOf(b: Builder, expr: Expr): { ptr: string; type: ResolvedType } {
+    if (expr.kind === "variable") {
+      const slot = b.lookup(expr.name);
+      return { ptr: slot.ptr, type: slot.type };
+    }
+    if (expr.kind === "field") {
+      const parent = this.objectAddress(b, expr.object);
+      const structName = underlyingType(parent.type).startsWith("struct:") ? underlyingType(parent.type).slice(7) : "";
+      const info = this.structs.get(structName)!;
+      const idx = info.fields.findIndex((f) => f.name === expr.name);
+      const out = b.temp();
+      b.emit(`  ${out} = getelementptr inbounds %struct.${info.name}, ptr ${parent.ptr}, i32 0, i32 ${idx}`);
+      return { ptr: out, type: info.fields[idx].type };
+    }
+    if (expr.kind === "unary" && expr.operator === "*") {
+      const op = this.genExpr(b, expr.operand);
+      const r = refInfo(op.type)!;
+      return { ptr: op.value, type: r.inner };
+    }
+    throw new Error("internal error: addressOf on a non-place in LLVM emitter");
+  }
+
+  // ---- binary operators ----
 
   binaryValues(b: Builder, op: string, l: Operand, r: Operand): Operand {
     const numeric = (t: ResolvedType) => t === "i64" || t === "f64";
-    if ((op === "==" || op === "!=") && l.type === "string" && r.type === "string") {
-      const cmp = b.temp();
-      b.emit(`  ${cmp} = call i32 @strcmp(ptr ${l.value}, ptr ${r.value})`);
-      const out = b.temp();
-      b.emit(`  ${out} = icmp ${op === "==" ? "eq" : "ne"} i32 ${cmp}, 0`);
-      return { value: out, type: "bool" };
-    }
-    if (op === "==" || op === "!=") {
+    if ((op === "==" || op === "!=")) {
+      if (l.type === "string" && r.type === "string") {
+        const cmp = b.temp();
+        b.emit(`  ${cmp} = call i32 @strcmp(ptr ${l.value}, ptr ${r.value})`);
+        const out = b.temp();
+        b.emit(`  ${out} = icmp ${op === "==" ? "eq" : "ne"} i32 ${cmp}, 0`);
+        return { value: out, type: "bool" };
+      }
+      if (l.type.startsWith("enum:") && l.type === r.type) {
+        const out = b.temp();
+        b.emit(`  ${out} = icmp ${op === "==" ? "eq" : "ne"} i64 ${l.value}, ${r.value}`);
+        return { value: out, type: "bool" };
+      }
       if (l.type === "bool" && r.type === "bool") {
         const out = b.temp();
         b.emit(`  ${out} = icmp ${op === "==" ? "eq" : "ne"} i1 ${l.value}, ${r.value}`);
@@ -161,11 +258,11 @@ class ModuleGen {
     throw new Error(`internal error: unsupported binary operands for '${op}'`);
   }
 
+  // ---- expressions ----
+
   genExpr(b: Builder, expr: Expr): Operand {
     switch (expr.kind) {
       case "number":
-        // Keep the original lexeme for floats so `7.0` stays a floating
-        // literal in LLVM instead of collapsing to the integer `7`.
         return expr.isFloat
           ? { value: expr.raw, type: "f64" }
           : { value: expr.raw, type: "i64" };
@@ -173,9 +270,33 @@ class ModuleGen {
         return { value: this.stringConstant(expr.value), type: "string" };
       case "bool":
         return { value: expr.value ? "true" : "false", type: "bool" };
-      case "variable":
-        return this.load(b, b.lookup(expr.name));
+      case "variable": {
+        const slot = b.lookup(expr.name);
+        return this.load(b, slot.ptr, slot.type);
+      }
+      case "field":
+        return this.genField(b, expr);
+      case "reference": {
+        const addr = this.addressOf(b, expr.operand);
+        return { value: addr.ptr, type: `${expr.mutable ? "&mut " : "&"}${addr.type}` };
+      }
+      case "structLiteral": {
+        const info = this.structs.get(expr.typeName)!;
+        let current = "zeroinitializer";
+        for (const f of expr.fields) {
+          const idx = info.fields.findIndex((df) => df.name === f.name);
+          const v = this.convert(b, this.genExpr(b, f.value), info.fields[idx].type);
+          const out = b.temp();
+          b.emit(`  ${out} = insertvalue %struct.${info.name} ${current}, ${llType(info.fields[idx].type)} ${v.value}, ${idx}`);
+          current = out;
+        }
+        return { value: current, type: `struct:${info.name}` };
+      }
       case "unary": {
+        if (expr.operator === "*") {
+          const addr = this.addressOf(b, expr);
+          return this.load(b, addr.ptr, addr.type);
+        }
         const v = this.genExpr(b, expr.operand);
         const out = b.temp();
         if (expr.operator === "!") {
@@ -194,7 +315,31 @@ class ModuleGen {
       }
       case "call":
         return this.genCall(b, expr);
+      case "spawn":
+      case "chanCreate":
+        throw new KryptonError("spawn/chan<T>() concurrency is not supported by the LLVM backend in v0.3; use --backend c", expr.line, expr.column, "KRY3102");
     }
+  }
+
+  private genField(b: Builder, expr: Extract<Expr, { kind: "field" }>): Operand {
+    if (expr.object.kind === "variable" && this.enums.has(expr.object.name) && !b.tryLookup(expr.object.name)) {
+      const info = this.enums.get(expr.object.name)!;
+      const idx = info.variants.indexOf(expr.name);
+      return { value: String(idx), type: `enum:${info.name}` };
+    }
+    if (this.isPlace(expr.object)) {
+      const addr = this.addressOf(b, expr);
+      return this.load(b, addr.ptr, addr.type);
+    }
+    let obj = this.genExpr(b, expr.object);
+    const r = refInfo(obj.type);
+    if (r) obj = this.load(b, obj.value, r.inner);
+    const structName = underlyingType(obj.type).slice(7);
+    const info = this.structs.get(structName)!;
+    const idx = info.fields.findIndex((f) => f.name === expr.name);
+    const out = b.temp();
+    b.emit(`  ${out} = extractvalue %struct.${info.name} ${obj.value}, ${idx}`);
+    return { value: out, type: info.fields[idx].type };
   }
 
   private genLogical(b: Builder, expr: Extract<Expr, { kind: "binary" }>): Operand {
@@ -227,12 +372,21 @@ class ModuleGen {
     const args = expr.args.map((a) => this.genExpr(b, a));
     const out = b.temp();
     switch (name) {
-      case "len":
-        b.emit(`  ${out} = call i64 @strlen(ptr ${args[0].value})`);
+      case "len": {
+        const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
+        b.emit(`  ${out} = call i64 @strlen(ptr ${a.value})`);
         return { value: out, type: "i64" };
-      case "sha256":
-        b.emit(`  ${out} = call ptr @kr_sha256_hex(ptr ${args[0].value})`);
+      }
+      case "sha256": {
+        const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
+        b.emit(`  ${out} = call ptr @kr_sha256_hex(ptr ${a.value})`);
         return { value: out, type: "string" };
+      }
+      case "send":
+      case "recv":
+      case "join":
+      case "dup":
+        throw new KryptonError(`${name} concurrency is not supported by the LLVM backend in v0.3; use --backend c`, expr.line, expr.column, "KRY3102");
       case "abs": {
         if (args[0].type === "f64") {
           b.emit(`  ${out} = call double @fabs(double ${args[0].value})`);
@@ -254,7 +408,7 @@ class ModuleGen {
         } else {
           b.emit(`  ${cond} = icmp ${isMin ? "slt" : "sgt"} i64 ${args[0].value}, ${args[1].value}`);
         }
-        b.emit(`  ${out} = select i1 ${cond}, ${LLVM_TYPE[t]} ${args[0].value}, ${LLVM_TYPE[t]} ${args[1].value}`);
+        b.emit(`  ${out} = select i1 ${cond}, ${llType(t)} ${args[0].value}, ${llType(t)} ${args[1].value}`);
         return { value: out, type: t };
       }
       case "i64": case "f64": {
@@ -266,18 +420,32 @@ class ModuleGen {
         if (!sig) throw new Error(`internal error: unknown function ${name} in LLVM emitter`);
         const rendered = args.map((a, i) => {
           const converted = this.convert(b, a, sig.params[i]);
-          return `${LLVM_TYPE[converted.type]} ${converted.value}`;
+          return `${llType(converted.type)} ${converted.value}`;
         });
-        const ret = LLVM_TYPE[sig.returnType];
         if (sig.returnType === "void") {
           b.emit(`  call void @${name}(${rendered.join(", ")})`);
           return { value: "", type: "void" };
         }
-        b.emit(`  ${out} = call ${ret} @${name}(${rendered.join(", ")})`);
+        b.emit(`  ${out} = call ${llType(sig.returnType)} @${name}(${rendered.join(", ")})`);
         return { value: out, type: sig.returnType };
       }
     }
   }
+
+  private enumNameOperand(b: Builder, v: Operand): string {
+    const info = this.enums.get(v.type.slice(5))!;
+    let result = this.stringConstant(info.variants[info.variants.length - 1]);
+    for (let i = info.variants.length - 2; i >= 0; i--) {
+      const cond = b.temp();
+      b.emit(`  ${cond} = icmp eq i64 ${v.value}, ${i}`);
+      const sel = b.temp();
+      b.emit(`  ${sel} = select i1 ${cond}, ptr ${this.stringConstant(info.variants[i])}, ptr ${result}`);
+      result = sel;
+    }
+    return result;
+  }
+
+  // ---- statements ----
 
   genStatements(b: Builder, stmts: Statement[], returnType: ResolvedType): void {
     for (const stmt of stmts) this.genStatement(b, stmt, returnType);
@@ -296,8 +464,8 @@ class ModuleGen {
         const v = this.genExpr(b, stmt.value);
         if (b.dead) return;
         const ptr = b.slotName();
-        b.emit(`  ${ptr} = alloca ${LLVM_TYPE[v.type]}`);
-        b.emit(`  store ${LLVM_TYPE[v.type]} ${v.value}, ptr ${ptr}`);
+        b.emit(`  ${ptr} = alloca ${llType(v.type)}`);
+        b.emit(`  store ${llType(v.type)} ${v.value}, ptr ${ptr}`);
         b.bind(stmt.name, { ptr, type: v.type });
         return;
       }
@@ -313,6 +481,9 @@ class ModuleGen {
           const sel = b.temp();
           b.emit(`  ${sel} = select i1 ${v.value}, ptr @.str.true, ptr @.str.false`);
           b.emit(`  call i32 (ptr, ...) @printf(ptr @.fmt.str, ptr ${sel})`);
+        } else if (v.type.startsWith("enum:")) {
+          const namePtr = this.enumNameOperand(b, v);
+          b.emit(`  call i32 (ptr, ...) @printf(ptr @.fmt.str, ptr ${namePtr})`);
         } else {
           b.emit(`  call i32 (ptr, ...) @printf(ptr @.fmt.int, i64 ${v.value})`);
         }
@@ -320,17 +491,17 @@ class ModuleGen {
       }
       case "assignment": {
         if (b.dead) return;
-        const slot = b.lookup(stmt.name);
+        const addr = this.addressOf(b, stmt.target);
         if (stmt.operator === "=") {
           const v = this.genExpr(b, stmt.value);
-          const converted = this.convert(b, v, slot.type);
-          b.emit(`  store ${LLVM_TYPE[slot.type]} ${converted.value}, ptr ${slot.ptr}`);
+          const converted = this.convert(b, v, addr.type);
+          b.emit(`  store ${llType(addr.type)} ${converted.value}, ptr ${addr.ptr}`);
         } else {
-          const current = this.load(b, slot);
+          const current = this.load(b, addr.ptr, addr.type);
           const rhs = this.genExpr(b, stmt.value);
           const result = this.binaryValues(b, stmt.operator[0], current, rhs);
-          const converted = this.convert(b, result, slot.type);
-          b.emit(`  store ${LLVM_TYPE[slot.type]} ${converted.value}, ptr ${slot.ptr}`);
+          const converted = this.convert(b, result, addr.type);
+          b.emit(`  store ${llType(addr.type)} ${converted.value}, ptr ${addr.ptr}`);
         }
         return;
       }
@@ -344,7 +515,7 @@ class ModuleGen {
         if (stmt.value && returnType !== "void") {
           const v = this.genExpr(b, stmt.value);
           const converted = this.convert(b, v, returnType);
-          b.emit(`  ret ${LLVM_TYPE[returnType]} ${converted.value}`);
+          b.emit(`  ret ${llType(returnType)} ${converted.value}`);
         } else {
           b.emit(`  ret void`);
         }
@@ -389,17 +560,44 @@ class ModuleGen {
         b.startBlock(exitLabel);
         return;
       }
+      case "match": {
+        if (b.dead) return;
+        const subject = this.genExpr(b, stmt.subject);
+        const info = this.enums.get(subject.type.slice(5))!;
+        const joinLabel = b.label();
+        let falls = false;
+        for (const arm of stmt.arms) {
+          const bodyLabel = b.label();
+          const nextLabel = b.label();
+          if (arm.pattern === null) {
+            b.branch(bodyLabel);
+          } else {
+            const idx = info.variants.indexOf(arm.pattern.variant);
+            const cond = b.temp();
+            b.emit(`  ${cond} = icmp eq i64 ${subject.value}, ${idx}`);
+            b.condBranch(cond, bodyLabel, nextLabel);
+          }
+          b.startBlock(bodyLabel);
+          this.genBlock(b, arm.body, returnType);
+          if (!b.dead) { b.branch(joinLabel); falls = true; }
+          b.startBlock(nextLabel);
+        }
+        if (!b.dead) { b.branch(joinLabel); falls = true; }
+        if (falls) b.startBlock(joinLabel);
+        else b.emit("  unreachable");
+        return;
+      }
     }
   }
 
   genFunction(fn: FunctionDecl): string {
     const sig = this.sigs.get(fn.name)!;
     const b = new Builder(this);
-    const params = fn.params.map((p, i) => `${LLVM_TYPE[sig.params[i]]} %a${i}`);
+    const params = fn.params.map((_, i) => `${llType(sig.params[i])} %a${i}`);
     fn.params.forEach((p, i) => {
       const ptr = b.slotName();
-      b.emit(`  ${ptr} = alloca ${LLVM_TYPE[sig.params[i]]}`);
-      b.emit(`  store ${LLVM_TYPE[sig.params[i]]} %a${i}, ptr ${ptr}`);
+      b.emit(`  ${ptr} = alloca ${llType(sig.params[i])}`);
+      b.emit(`  store ${llType(sig.params[i])} %a${i}, ptr ${ptr}`);
       b.bind(p.name, { ptr, type: sig.params[i] });
     });
     this.genStatements(b, fn.body, sig.returnType);
@@ -407,7 +605,7 @@ class ModuleGen {
       if (sig.returnType === "void") b.emit("  ret void");
       else b.emit("  unreachable");
     }
-    return `define ${LLVM_TYPE[sig.returnType]} @${fn.name}(${params.join(", ")}) {\n${b.lines.join("\n")}\n}`;
+    return `define ${llType(sig.returnType)} @${fn.name}(${params.join(", ")}) {\n${b.lines.join("\n")}\n}`;
   }
 
   genMain(program: Program): string {
@@ -416,34 +614,38 @@ class ModuleGen {
     if (!b.dead) b.emit("  ret i32 0");
     return `define i32 @main() {\n${b.lines.join("\n")}\n}`;
   }
+
+  structTypeDefs(): string[] {
+    return [...this.structs.values()].map((s) =>
+      `%struct.${s.name} = type { ${s.fields.map((f) => llType(f.type)).join(", ")} }`);
+  }
 }
 
-export function emitLLVM(program: Program): string {
-  checkProgram(program);
+export function emitLLVM(program: Program, profile: "minimal" | "standard" = "standard"): string {
+  checkProgram(program, { runtimeProfile: profile });
   const gen = new ModuleGen();
-  for (const fn of program.functions) {
-    gen.sigs.set(fn.name, {
-      params: fn.params.map((p) => p.type.name as ResolvedType),
-      returnType: fn.returnType.name as ResolvedType,
-    });
-  }
+  gen.registerTypes(program);
   const fnText = program.functions.map((fn) => gen.genFunction(fn));
   const mainText = gen.genMain(program);
 
   const header = [
-    "; Krypton v0.2 LLVM IR (opaque pointers; requires LLVM 15+)",
+    "; Krypton v0.3 LLVM IR (opaque pointers; requires LLVM 15+)",
     "declare i32 @printf(ptr, ...)",
     "declare i64 @strlen(ptr)",
     "declare i32 @strcmp(ptr, ptr)",
     "declare double @fabs(double)",
-    "declare ptr @kr_sha256_hex(ptr)",
+    ...(profile === "standard" ? ["declare ptr @kr_sha256_hex(ptr)"] : []),
     '@.fmt.int = private unnamed_addr constant [5 x i8] c"%ld\\0A\\00"',
     '@.fmt.double = private unnamed_addr constant [4 x i8] c"%g\\0A\\00"',
     '@.fmt.str = private unnamed_addr constant [4 x i8] c"%s\\0A\\00"',
     '@.str.true = private unnamed_addr constant [5 x i8] c"true\\00"',
     '@.str.false = private unnamed_addr constant [6 x i8] c"false\\00"',
+    ...gen.structTypeDefs(),
     ...gen.globals,
     "",
   ];
   return [...header, ...fnText, ...(fnText.length ? [""] : []), mainText, ""].join("\n");
 }
+
+// Re-exported for callers that used the old type map name.
+export { isMutableRefType };
