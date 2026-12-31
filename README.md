@@ -5,7 +5,10 @@ early development (currently **v0.4.0**), aimed at systems programming,
 backend services, blockchain engineering, and defensive security
 tooling. The TypeScript front end compiles Krypton programs to native
 executables through LLVM IR (Clang) or generated C11 (any C compiler);
-compiled programs do not need Node.js.
+compiled programs do not need Node.js. One language, every computing
+environment: hosted systems today, embedded/WebAssembly/AI profiles
+designed in (see the Master Blueprint) — same language, several
+execution profiles, never separate dialects.
 
 > **Honest status:** Krypton is a working vertical slice, not yet a
 > production language. It has functions, structs, enums with `match`,
@@ -110,6 +113,8 @@ that, again additively.
 
 ## Documentation
 
+- [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md) — vision, architecture, and ecosystem roadmap (start here)
+- [EMBEDDED.md](EMBEDDED.md) — embedded/bare-metal target design: execution profiles, architectures, staged milestones
 - [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·

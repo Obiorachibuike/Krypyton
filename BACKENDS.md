@@ -107,3 +107,14 @@ Planned, not implemented. Intended uses: portable builds and
 eventually deterministic smart-contract execution. It will be a
 separate emitter from the checked AST with its own runtime profile;
 see SMART-CONTRACTS.md. No WASM claim is made for v0.4.
+
+## Embedded targets (designed, not implemented)
+
+Embedded is a first-class target in the architecture
+(MASTER-BLUEPRINT.md §5.1, design in EMBEDDED.md), but no embedded
+backend exists yet. Today's relevant facts: LLVM IR carries no
+target triple/datalayout and declares libc helpers; C output
+includes hosted headers and uses `printf`/`malloc`/pthreads on
+the paths the minimal profile permits. The verified blocker
+inventory and the staged plan (freestanding C emission first,
+then LLVM `--target` cross-compilation) live in EMBEDDED.md §8–§9.

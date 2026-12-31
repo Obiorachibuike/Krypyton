@@ -1,9 +1,7 @@
 # Implementation status
 
-Last verified: 2026-12-31, on branch `arena/9b279510-krypyton` from
-`87aa2cf` (the merged v0.2.0); the v0.3.0 release is merged via
-that branch's PR history and v0.4.0 work (fixed-size arrays) is on
-the same branch.
+Last verified: 2026-12-31, on `main` at `b87b6e4` (merge of PR #2:
+v0.3.0 plus the v0.4.0 fixed-size-array milestone).
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
 **Clang, Rust, and Go were not installed** in that environment (see
@@ -239,7 +237,10 @@ zip and the repo could not be built or tested as checked out.
    arrays, string concatenation, string channels, length-aware
    strings (embedded NUL is rejected with KRY1003 rather than
    truncating silently in native code), `Result`/error types,
-   iterators, FFI/`unsafe`, or WebAssembly target yet.
+   iterators, FFI/`unsafe`, WebAssembly, or embedded/bare-metal
+   targets yet (embedded is designed — execution profiles,
+   architectures, verified blocker inventory, staged milestones —
+   in EMBEDDED.md; nothing embedded is implemented).
 4. Documented interpreter/native divergences: variable division by
    zero is UB natively (KRY5001 only in the interpreter) and
    `INT64_MIN / -1` wraps in the interpreter but traps natively;
