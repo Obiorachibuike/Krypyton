@@ -2,17 +2,15 @@
 
 A TypeScript-based compiler front end for an experimental general-purpose language targeting native executables.
 
-## Current source snapshot
+## Repository snapshot
 
-The repository's initial upload is preserved as `ChibuScript-v0.1.zip`. The latest ownership-checker update was validated locally on 2026-12-31:
+`ChibuScript-v0.1.zip` is the original project upload. The latest ownership-checker update has been validated locally, but its updated source bundle has not yet been added to this repository.
+
+## Latest local verification (2026-12-31)
 
 - `npm test`: 14 tests passed.
 - Native Hello World build with Clang succeeded and ran without Node.js.
 - The ownership checker is an initial conservative implementation, not a complete Rust-equivalent borrow checker.
-
-## Project layout
-
-The source archive contains the TypeScript lexer, parser, AST, semantic checks, ownership checker, interpreter, LLVM IR emitter, CLI, tests, language specification, examples, and a Cranelift helper scaffold.
 
 ## Build and test
 
