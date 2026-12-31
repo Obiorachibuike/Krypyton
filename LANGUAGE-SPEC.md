@@ -24,7 +24,10 @@ channels (§9).
   (`1.5`, `1e3`, `2.5e-2`). Integer literals are arbitrary precision
   in the lexer, but native `i64` execution wraps modulo 2^64; the
   interpreter's `bigint` values do not wrap (see §10).
-- Strings: double-quoted; escapes `\\n \\t \\r \\0 \\\" \\\\`.
+- Strings: double-quoted; escapes `\\n \\t \\r \\\" \\\\`. Embedded
+  NUL characters are not supported yet: the `\\0` escape and raw NUL
+  bytes in literals are rejected (KRY1003) rather than silently
+  truncating in native code. Length-aware strings are planned.
 - Keywords: `let const say true false fn if else while return mut
   struct enum import match spawn`. `mut` is used in `&mut` borrowing
   syntax. `spawn` may not be used as an identifier.
@@ -199,16 +202,20 @@ name collisions are ordinary duplicate-declaration errors.
 
 ## 10. Semantics notes
 
-- Integer arithmetic is two's-complement wrapping in native code
-  (LLVM plain `add`/`sub`/`mul`; the C backend is built with
-  `-fwrapv`). The interpreter uses `bigint` and does not wrap, so
-  programs that overflow `i64` can diverge between the interpreter
-  and native code. Avoid relying on overflow.
+- Integer arithmetic is two's-complement wrapping modulo 2^64 in
+  **all** engines — this is defined language behaviour, not an
+  accident of the backend: the interpreter wraps its `bigint`
+  results (`BigInt.asIntN(64, …)`), the C backend is built with
+  `-fwrapv`, and LLVM uses plain `add`/`sub`/`mul`. Overflow is
+  therefore portable, though relying on it is still poor style.
 - Integer division truncates toward zero; `%` is the matching
   remainder (sign of the dividend). Division by a literal zero is a
   compile-time error (KRY3005). Division by a variable zero throws
   KRY5001 in the interpreter; in native code it is undefined behaviour
-  (typically a trap) — guard divisors in native builds.
+  (typically a trap) — guard divisors in native builds. The one
+  overflowing division, `INT64_MIN / -1`, wraps to `INT64_MIN` in
+  the interpreter and traps natively: the remaining documented
+  division-edge divergence.
 - Mixed `i64`/`f64` arithmetic promotes to `f64`. There is no other
   implicit conversion; use the casts `i64(x)` (truncates toward zero)
   and `f64(x)`.

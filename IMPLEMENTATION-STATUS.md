@@ -158,6 +158,17 @@ zip and the repo could not be built or tested as checked out.
   (median wall time incl. process startup); LLVM/Rust/Go rows
   reported as skipped (toolchains absent). **No comparative
   Rust/Go performance claim is made.**
+- **Correctness fixes from the external audit**
+  (`tests/correctness.test.cjs`): interpreter `i64` arithmetic now
+  wraps modulo 2^64 identically to native code (previously unbounded
+  `bigint` diverged on overflow); the `\0` string escape and raw
+  embedded NULs are rejected (KRY1003) instead of silently
+  truncating in NUL-terminated native code — full length-aware
+  strings remain planned. The audit's definite-return concern was
+  checked and **not** reproduced (the analysis already requires
+  both `if`/`else` branches and every `match` arm to return);
+  path-sensitivity is now locked in by tests (while-only returns,
+  falling match arms, nested blocks).
 
 ## Test results (actually executed, 2026-12-31)
 
@@ -167,15 +178,17 @@ zip and the repo could not be built or tested as checked out.
   the sandbox). All C-backend native tests, CLI tests, ownership
   positive/negative tests, formatter idempotence, and fuzz smoke
   tests ran and passed.
-- v0.3: `npm test` → **114 passed, 1 skipped, 0 failed** (115 total).
+- v0.3: `npm test` → **154 passed, 1 skipped, 0 failed** (155 total).
   The skip is again the Clang/LLVM native test (no Clang in the
-  sandbox). In GitHub Actions the same commit passes in full
-  (run 53015039988, with Clang), including native execution of the
-  v0.3 struct/enum/reference LLVM lowering. New
+  sandbox). In GitHub Actions (Clang installed) the suite passes in
+  full, including native execution of the v0.3 struct/enum/reference
+  LLVM lowering (first verified for v0.3 in run 53015039988). New
   suites: borrowing (incl. native-C parity), modules, concurrency
   (interpreter scheduling, checker rejects, native pthreads),
   profiles (incl. compiling minimal C without the runtime), LSP
-  (real protocol), package manager (CLI flows in temp projects).
+  (real protocol), package manager (CLI flows in temp projects),
+  correctness (i64 wrapping parity, definite-return paths, NUL
+  rejection).
 
 ## Known limitations (do not paper over these)
 
@@ -189,14 +202,17 @@ zip and the repo could not be built or tested as checked out.
    explicit lifetimes, no generics/traits. Control-flow merging is
    conservative and may reject some valid programs.
 3. No generics, closures, arrays/collections, string concatenation,
-   string channels, `Result`/error types, iterators, FFI/`unsafe`,
-   or WebAssembly target yet.
+   string channels, length-aware strings (embedded NUL is rejected
+   with KRY1003 rather than truncating silently in native code),
+   `Result`/error types, iterators, FFI/`unsafe`, or WebAssembly
+   target yet.
 4. Documented interpreter/native divergences: variable division by
-   zero is UB natively (KRY5001 only in the interpreter); i64
-   overflow wraps natively but not in the interpreter (`bigint`);
+   zero is UB natively (KRY5001 only in the interpreter) and
+   `INT64_MIN / -1` wraps in the interpreter but traps natively;
    float printing precision differs (`%g` vs JS); interpreter
    deadlocks are KRY5005 while native builds block; native process
-   exit does not wait for detached tasks.
+   exit does not wait for detached tasks. (i64 overflow itself is
+   *not* a divergence any more: all engines wrap modulo 2^64.)
 5. LLVM backend: concurrency rejected (KRY3102); native execution
    verified in CI on Ubuntu+Clang only — macOS/Windows are not in
    the CI matrix yet, and the sandbox itself has no Clang.

@@ -134,6 +134,17 @@ function cloneValue(tv: TypedValue): TypedValue {
   return { type: tv.type, value: tv.value };
 }
 
+/**
+ * Wrap a bigint into the signed 64-bit range (two's complement), so
+ * interpreter i64 arithmetic matches native wrapping exactly.
+ * (Division by zero and INT64_MIN / -1 still diverge: the
+ * interpreter reports KRY5001 for ÷0 and wraps the overflow to
+ * INT64_MIN, while native code traps/UBs — see LANGUAGE-SPEC §10.)
+ */
+function wrapI64(v: bigint): bigint {
+  return BigInt.asIntN(64, v);
+}
+
 function sha256Hex(input: string): string {
   const crypto = require("node:crypto") as {
     createHash(algorithm: string): { update(data: string): { digest(encoding: string): string } };
@@ -383,11 +394,11 @@ class Interpreter {
     }
     const a = l.value as bigint, b = r.value as bigint;
     switch (op) {
-      case "+": return { type: "i64", value: a + b };
-      case "-": return { type: "i64", value: a - b };
-      case "*": return { type: "i64", value: a * b };
-      case "/": return { type: "i64", value: a / b };
-      default: return { type: "i64", value: a % b };
+      case "+": return { type: "i64", value: wrapI64(a + b) };
+      case "-": return { type: "i64", value: wrapI64(a - b) };
+      case "*": return { type: "i64", value: wrapI64(a * b) };
+      case "/": return { type: "i64", value: wrapI64(a / b) };
+      default: return { type: "i64", value: wrapI64(a % b) };
     }
   }
 
@@ -453,7 +464,7 @@ class Interpreter {
     const v = yield* this.eval(expr.operand);
     if (expr.operator === "!") return { type: "bool", value: v.value !== true };
     return v.type === "i64"
-      ? { type: "i64", value: -(v.value as bigint) }
+      ? { type: "i64", value: wrapI64(-(v.value as bigint)) }
       : { type: "f64", value: -(v.value as number) };
   }
 
@@ -536,7 +547,7 @@ class Interpreter {
       }
       case "abs":
         return args[0].type === "i64"
-          ? { type: "i64", value: (args[0].value as bigint) < 0n ? -(args[0].value as bigint) : args[0].value }
+          ? { type: "i64", value: wrapI64((args[0].value as bigint) < 0n ? -(args[0].value as bigint) : args[0].value as bigint) }
           : { type: "f64", value: Math.abs(args[0].value as number) };
       case "min": case "max": {
         const pickFirst = args[0].type === "i64"
@@ -548,7 +559,7 @@ class Interpreter {
         if (args[0].type === "i64") return args[0];
         const v = args[0].value as number;
         if (!Number.isFinite(v)) throw new KryptonError("Cannot cast a non-finite f64 value to i64", line, column, "KRY5004");
-        return { type: "i64", value: BigInt(Math.trunc(v)) };
+        return { type: "i64", value: wrapI64(BigInt(Math.trunc(v))) };
       }
       case "f64":
         return args[0].type === "f64" ? args[0] : { type: "f64", value: Number(args[0].value as bigint) };

@@ -8,7 +8,7 @@ implicit conversion except the promotions below.
 
 | Type | Meaning | Copy? |
 |---|---|---|
-| `i64` | signed 64-bit integer (wraps on overflow in native code) | Copy |
+| `i64` | signed 64-bit integer (wraps modulo 2^64 on overflow in all engines) | Copy |
 | `f64` | IEEE-754 double | Copy |
 | `string` | owned byte string (UTF-8 source literals; `len` counts bytes) | Move-only |
 | `bool` | `true`/`false` | Copy |

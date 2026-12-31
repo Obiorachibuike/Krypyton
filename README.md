@@ -121,8 +121,8 @@ its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
 
 ## Verification snapshot (2026-12-31, v0.3)
 
-- `npm test` in the development sandbox: **114 passed, 1 skipped, 0
-  failed** (115 total; the skipped test is the LLVM native-conformance
+- `npm test` in the development sandbox: **154 passed, 1 skipped, 0
+  failed** (155 total; the skipped test is the LLVM native-conformance
   run, because Clang is not installed in the sandbox). GitHub Actions
   (`.github/workflows/ci.yml`, which installs Clang) verifies the LLVM
   backend natively: v0.2 at commit `d787eb0` (run

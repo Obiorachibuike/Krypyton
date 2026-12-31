@@ -60,8 +60,8 @@ conformance corpus in `tests/backends.test.cjs` (and
 Both backends implement the same checked AST. Where the platform
 C/LLVM semantics can still diverge from the interpreter, this is
 documented rather than hidden: variable division by zero (undefined
-natively, KRY5001 in the interpreter), i64 overflow (wraps natively,
-bigint in the interpreter), float-printing precision (`%g`
+natively, KRY5001 in the interpreter) and the `INT64_MIN / -1` edge
+(wraps in the interpreter, traps natively), float-printing precision (`%g`
 vs JS shortest form), and task scheduling (native builds use real
 OS threads and process exit does not wait for detached tasks; the
 interpreter schedules cooperatively, runs spawned tasks to

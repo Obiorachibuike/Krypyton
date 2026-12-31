@@ -52,10 +52,19 @@ tooling. Additive over 0.2.0 — v0.2 programs keep their meaning.
   ~2.2 ms, hand-C ~1.9 ms (200k iterations, incl. startup);
   LLVM/Rust/Go rows skipped there (no toolchains) — no comparative
   claim made.
-- Tests: 115 total (114 passed, 1 skipped without Clang). New
+- Correctness (external-audit follow-ups): interpreter `i64`
+  arithmetic now wraps modulo 2^64 in lockstep with native code
+  (was unbounded `bigint`, diverging on overflow); `\0` escape /
+  embedded NUL in string literals rejected (KRY1003) instead of
+  silently truncating under NUL-terminated native strings
+  (length-aware strings planned). Definite-return analysis was
+  audited, found already path-sensitive (`if`/`else`, `match`),
+  and locked in with tests.
+- Tests: 155 total (154 passed, 1 skipped without Clang). New
   suites: borrowing, modules, concurrency, profiles, LSP, package
-  manager. The new tests caught and fixed a real checker bug
-  (rebinding a reference variable mis-rejected as KRY4007).
+  manager, correctness. The new tests caught and fixed a real
+  checker bug (rebinding a reference variable mis-rejected as
+  KRY4007).
 - Examples: `examples/borrowing.kr`, `examples/concurrency.kr`,
   `examples/modules/`.
 
