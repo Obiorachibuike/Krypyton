@@ -169,8 +169,9 @@ zip and the repo could not be built or tested as checked out.
   tests ran and passed.
 - v0.3: `npm test` → **114 passed, 1 skipped, 0 failed** (115 total).
   The skip is again the Clang/LLVM native test (no Clang in the
-  sandbox; passing in GitHub Actions for v0.2 — v0.3 LLVM structural
-  changes are textually tested and await CI re-verification). New
+  sandbox). In GitHub Actions the same commit passes in full
+  (run 53015039988, with Clang), including native execution of the
+  v0.3 struct/enum/reference LLVM lowering. New
   suites: borrowing (incl. native-C parity), modules, concurrency
   (interpreter scheduling, checker rejects, native pthreads),
   profiles (incl. compiling minimal C without the runtime), LSP
@@ -196,10 +197,9 @@ zip and the repo could not be built or tested as checked out.
    float printing precision differs (`%g` vs JS); interpreter
    deadlocks are KRY5005 while native builds block; native process
    exit does not wait for detached tasks.
-5. LLVM backend: concurrency rejected (KRY3102); v0.3 struct/enum/
-   reference IR not yet natively re-verified (no Clang in the
-   sandbox — CI is the verification path); macOS/Windows not in
-   the CI matrix yet.
+5. LLVM backend: concurrency rejected (KRY3102); native execution
+   verified in CI on Ubuntu+Clang only — macOS/Windows are not in
+   the CI matrix yet, and the sandbox itself has no Clang.
 6. Cranelift is a protocol + scaffold only (no Rust toolchain or
    crates.io in the sandbox); no machine code is produced.
 7. Package manager handles local path dependencies only: no
@@ -212,8 +212,8 @@ zip and the repo could not be built or tested as checked out.
 
 ## Highest-priority next work
 
-1. CI re-verification of the v0.3 LLVM changes (and a Clang/Windows/
-   macOS matrix), so backend status stays published-honest.
+1. CI matrix expansion (Clang on macOS/Windows runners) beyond the
+   current Ubuntu-only LLVM verification.
 2. Drop/free (or arena) semantics for owned strings and channels —
    the prerequisite for any stronger memory-safety claim.
 3. LLVM-backend concurrency (pthread lowering) to close KRY3102.

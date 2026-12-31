@@ -65,9 +65,9 @@ No drop/free (native allocations leak — moves are compile-time
 discipline only), no generics/closures/collections/string
 concatenation/reference struct fields, no LLVM-backend concurrency
 (KRY3102), no Cranelift codegen (protocol + scaffold only), no
-registry/publishing, no WASM/blockchain implementation. The v0.3
-LLVM structural changes are sandbox-tested textually and await CI
-re-verification with Clang. See IMPLEMENTATION-STATUS.md.
+registry/publishing, no WASM/blockchain implementation. (The v0.3
+LLVM structural changes were verified natively in CI run 53015039988;
+the sandbox has no Clang.) See IMPLEMENTATION-STATUS.md.
 
 ## 0.2.0 — 2026-12-31
 

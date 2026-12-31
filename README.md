@@ -14,8 +14,8 @@ compiled programs do not need Node.js.
 > dangling references, and cross-thread references), file modules
 > (`import`), an interpreter, two native backends (C verified with GCC
 > in the development sandbox including thread-based concurrency; LLVM
-> verified in CI for v0.2, with v0.3 IR changes to be re-verified
-> there), minimal/standard runtime profiles, a small standard library
+> verified natively in CI for both v0.2 and v0.3), minimal/standard
+> runtime profiles, a small standard library
 > of built-ins (including SHA-256 and channels), a local-path package
 > manager, an LSP server, and CLI tooling for check/run/build/test/
 > fmt/lint/new/add/remove/update/audit/lsp. Generics, closures,
@@ -124,12 +124,13 @@ its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
 - `npm test` in the development sandbox: **114 passed, 1 skipped, 0
   failed** (115 total; the skipped test is the LLVM native-conformance
   run, because Clang is not installed in the sandbox). GitHub Actions
-  (`.github/workflows/ci.yml`, which installs Clang) verified the LLVM
-  backend natively for v0.2 (run
-  [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582)
-  at commit `d787eb0` concluded `success`); the v0.3 LLVM changes
-  (structs/enums/references) are covered textually in the sandbox and
-  must be re-verified there.
+  (`.github/workflows/ci.yml`, which installs Clang) verifies the LLVM
+  backend natively: v0.2 at commit `d787eb0` (run
+  [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582))
+  and v0.3 (run
+  [53015039988](https://github.com/Obiorachibuike/Krypyton/actions/runs/53015039988))
+  both concluded `success`, including native execution of the v0.3
+  struct/enum/reference IR.
 - Native C-backend executables match the interpreter on the shared
   corpora in `tests/backends.test.cjs`, `tests/borrowing.test.cjs`,
   and `tests/concurrency.test.cjs` (real pthreads; deterministic
