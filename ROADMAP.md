@@ -9,29 +9,36 @@ native execution with tests, per IMPLEMENTATION-STATUS.md.
 2. **Front end** — ✅ v0.2 core (functions, control flow, locations,
    depth guards). Remaining: structured error recovery (multiple
    diagnostics per run), unicode identifiers.
-3. **Types/modules/generics** — 🔶 v0.2 types only. Next: modules and
-   imports (one module per file), then generics over functions.
-4. **Ownership/borrowing** — 🔶 v0.2 moves for strings, const
-   enforcement, conservative branch/loop merging. Next: `&`/`&mut`
-   borrowing with conflict rules, lifetimes, deterministic drop/free
-   of owned allocations, thread-safety analysis when concurrency
-   arrives.
+3. **Types/modules/generics** — 🔶 v0.3: structs/enums/`match`,
+   references, `chan<T>`/`task` types, and file modules (`import`).
+   v0.4: fixed-size arrays `[T; N]` (literals, checked indexing,
+   bounds checks in all engines). Next: generics over
+   functions/types, then error-handling types.
+4. **Ownership/borrowing** — 🔶 v0.3: full move checking plus
+   `&`/`&mut` borrowing with non-lexical regions and KRY4xxx
+   rejections; spawn transfer rules (no cross-thread references).
+   Remaining: deterministic drop/free of owned allocations,
+   reference struct fields, closures over borrows.
 5. **Typed IR + optimisation** — 🔶 v0.2 has a checked AST feeding
    emitters directly. Next: a typed IR/CFG shared by backends,
    constant folding (with the division-by-zero cases decided),
    dead-code elimination in native output.
-6. **LLVM backend** — 🔶 v0.2 emitter complete for the language
-   subset; native execution verified in GitHub Actions (run
-   53008822582, Ubuntu + Clang). Remaining: macOS/Windows runners,
+6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub
+   Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
+   reference lowering awaits CI re-verification. Remaining:
+   concurrency lowering (KRY3102 today), macOS/Windows runners,
    `-O` level verification, debug info.
-7. **Cranelift backend** — ⬜ scaffold only (KRY9001). Blocked on a
-   Rust toolchain environment; protocol frozen before code.
-8. **Runtime/standard library** — 🔶 v0.2 built-ins + SHA-256 C
-   runtime. Next: byte buffers, collections, io/fs/path/process/time
-   modules behind a documented runtime ABI; real minimal profile.
-9. **Package manager/tooling** — 🔶 `new`/`init` scaffolding only.
-   Next: manifest semantics, lockfile, local-path dependencies,
-   reproducible builds; registries/publishing last.
+7. **Cranelift backend** — 🔶 protocol v1 frozen and emitted by the
+   TS side (`emit-cranelift`); Rust helper is still a marker-checking
+   scaffold (KRY9001). Blocked on a Rust toolchain environment.
+8. **Runtime/standard library** — 🔶 built-ins + SHA-256, real
+   minimal/standard profiles, channels, fixed-size arrays (v0.4).
+   Next: dynamic collections (vectors/maps), byte buffers,
+   io/fs/path/process/time modules behind a documented runtime ABI;
+   length-aware strings.
+9. **Package manager/tooling** — 🔶 v0.3: manifest + lockfile +
+   local-path `add`/`remove`/`update`/`audit`. Next: reproducible
+   builds; registries/publishing last.
 10. **Blockchain infrastructure + WASM** — ⬜ design documented
     (BLOCKCHAIN-DEVELOPMENT.md); byte/serialization/crypto modules
     are the entry points.
@@ -43,13 +50,14 @@ native execution with tests, per IMPLEMENTATION-STATUS.md.
     v0.2 (CYBERSECURITY.md). Planned: secure compare/KDF/signing via
     audited implementations, CSPRNG, path/permission helpers, TLS,
     and defensive example tools.
-13. **Developer experience** — 🔶 `fmt`/`lint`/`test` in v0.2. Next:
-    LSP server over the same checker, debugger info in native
-    builds, source-level profiling hooks.
-14. **Quality/performance** — 🔶 fuzz smoke tests + one micro-
-    benchmark. Next: CI matrix (Clang, macOS, Windows), larger fuzz
-    corpora in CI, comparative C/Rust/Go benchmarks with a fixed
-    harness — no performance claims until then.
+13. **Developer experience** — 🔶 `fmt`/`lint`/`test` plus a v0.3 LSP
+    server (diagnostics/hover/documentSymbol) over the same checker.
+    Next: debugger info in native builds, source-level profiling hooks.
+14. **Quality/performance** — 🔶 fuzz smoke tests + cross-language
+    benchmark harness (C row run; Rust/Go/LLVM rows pending
+    toolchains). Next: CI matrix (Clang, macOS, Windows), larger fuzz
+    corpora in CI, comparative C/Rust/Go benchmarks on equipped
+    machines — no performance claims until then.
 15. **Production readiness** — stable spec, 1.0 compatibility policy,
     reproducible release builds, security audit of compiler/runtime,
     real-world example applications.

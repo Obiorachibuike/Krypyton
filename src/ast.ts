@@ -1,19 +1,21 @@
 /**
- * Krypton abstract syntax tree (v0.2).
+ * Krypton abstract syntax tree (v0.3).
  *
- * Every node carries the source location of its first token so that
- * semantic and ownership diagnostics can point at the real site instead
- * of a placeholder 1:1. `number` is retained as a legacy type name: in a
- * `let` annotation it accepts either concrete numeric type, while newer
- * code should use the concrete `i64` / `f64` types.
+ * v0.3 adds structs, unit enums with `match`, file imports, field
+ * access, and borrowing (`&x`, `&mut x`, `*r`). Type references keep
+ * their written form in `TypeRef.name` (e.g. `"&mut i64"`); the
+ * checker resolves them to internal type strings (see semantic.ts):
+ * primitives as-is, `struct:Point` / `enum:Dir` for named types, and
+ * `&`/`&mut ` prefixes for references.
  */
-export type TypeName = "i64" | "f64" | "number" | "string" | "bool" | "void";
+export type TypeName = "i64" | "f64" | "number" | "string" | "bool" | "void" | string;
 
-/** Concrete type after `number` flexibility has been resolved. */
-export type ResolvedType = Exclude<TypeName, "number">;
+/** Internal resolved type: a string such as "i64", "struct:Point", "&mut string". */
+export type ResolvedType = string;
 
 export interface TypeRef {
-  name: TypeName;
+  /** Written form: "i64", "number", "&Point", "&mut string", ... */
+  name: string;
   line: number;
   column: number;
 }
@@ -23,7 +25,7 @@ export type BinaryOperator =
   | "==" | "!=" | "<" | "<=" | ">" | ">="
   | "&&" | "||";
 
-export type UnaryOperator = "-" | "!";
+export type UnaryOperator = "-" | "!" | "*";
 
 export type Expr =
   | { kind: "number"; value: number; raw: string; isFloat: boolean; line: number; column: number }
@@ -31,19 +33,35 @@ export type Expr =
   | { kind: "bool"; value: boolean; line: number; column: number }
   | { kind: "variable"; name: string; line: number; column: number }
   | { kind: "unary"; operator: UnaryOperator; operand: Expr; line: number; column: number }
+  | { kind: "reference"; mutable: boolean; operand: Expr; line: number; column: number }
+  | { kind: "field"; object: Expr; name: string; line: number; column: number }
+  | { kind: "structLiteral"; typeName: string; fields: { name: string; value: Expr; line: number; column: number }[]; line: number; column: number }
   | { kind: "binary"; operator: BinaryOperator; left: Expr; right: Expr; line: number; column: number }
-  | { kind: "call"; callee: string; args: Expr[]; line: number; column: number };
+  | { kind: "call"; callee: string; args: Expr[]; line: number; column: number }
+  | { kind: "index"; object: Expr; index: Expr; line: number; column: number }
+  | { kind: "arrayLiteral"; elements: Expr[]; line: number; column: number }
+  | { kind: "spawn"; name: string; args: Expr[]; line: number; column: number }
+  | { kind: "chanCreate"; elem: string; line: number; column: number };
 
 export type AssignmentOperator = "=" | "+=" | "-=" | "*=" | "/=" | "%=";
+
+export interface MatchArm {
+  /** null means the wildcard pattern `_`. */
+  pattern: { enumName: string; variant: string } | null;
+  body: Statement[];
+  line: number;
+  column: number;
+}
 
 export type Statement =
   | { kind: "declaration"; name: string; declaredType?: TypeRef; mutable: boolean; value: Expr; line: number; column: number }
   | { kind: "say"; value: Expr; line: number; column: number }
-  | { kind: "assignment"; name: string; operator: AssignmentOperator; value: Expr; line: number; column: number }
+  | { kind: "assignment"; target: Expr; operator: AssignmentOperator; value: Expr; line: number; column: number }
   | { kind: "expression"; value: Expr; line: number; column: number }
   | { kind: "if"; condition: Expr; thenBranch: Statement[]; elseBranch?: Statement[]; line: number; column: number }
   | { kind: "while"; condition: Expr; body: Statement[]; line: number; column: number }
   | { kind: "return"; value?: Expr; line: number; column: number }
+  | { kind: "match"; subject: Expr; arms: MatchArm[]; line: number; column: number }
   | { kind: "block"; statements: Statement[]; line: number; column: number };
 
 export interface Parameter {
@@ -62,8 +80,38 @@ export interface FunctionDecl {
   column: number;
 }
 
+export interface StructField {
+  name: string;
+  type: TypeRef;
+  line: number;
+  column: number;
+}
+
+export interface StructDecl {
+  name: string;
+  fields: StructField[];
+  line: number;
+  column: number;
+}
+
+export interface EnumDecl {
+  name: string;
+  variants: { name: string; line: number; column: number }[];
+  line: number;
+  column: number;
+}
+
+export interface ImportDecl {
+  path: string;
+  line: number;
+  column: number;
+}
+
 export interface Program {
   functions: FunctionDecl[];
+  structs: StructDecl[];
+  enums: EnumDecl[];
+  imports: ImportDecl[];
   statements: Statement[];
 }
 

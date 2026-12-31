@@ -1,16 +1,18 @@
-# Krypton Language Specification — v0.2
+# Krypton Language Specification — v0.4
 
-Status: describes the implemented v0.2.0 compiler. Anything marked
+Status: describes the implemented v0.3.0 compiler. Anything marked
 "planned" is not accepted by the compiler. The historical v0.1 draft
 is preserved at `docs/LANGUAGE-SPEC-v0.1.md`.
 
 ## 1. Overview
 
-Krypton is a statically typed, compiled language. Programs are
-top-level statements plus top-level function declarations. There are
-no classes, modules, generics, closures, concurrency constructs, or
-reference types in v0.2; the parser does not accept syntax the
-compiler cannot execute.
+Krypton is a statically typed, compiled language with Rust-inspired
+ownership and borrowing. Programs are top-level statements plus
+top-level declarations (`fn`, `struct`, `enum`, `import`). There are
+no classes, generics, closures, arrays/collections, or `unsafe`
+blocks in v0.3; the parser does not accept syntax the compiler
+cannot execute. Concurrency is provided by `spawn` and typed
+channels (§9).
 
 ## 2. Lexical rules
 
@@ -21,31 +23,43 @@ compiler cannot execute.
 - Numbers: decimal integers and floats, with optional exponent
   (`1.5`, `1e3`, `2.5e-2`). Integer literals are arbitrary precision
   in the lexer, but native `i64` execution wraps modulo 2^64; the
-  interpreter's `bigint` values do not wrap (see §7).
-- Strings: double-quoted; escapes `\n \t \r \0 \" \\`.
-- Keywords: `let const say true false fn if else while return mut`.
-  (`mut` is reserved for the future borrowing syntax and is not
-  currently usable.)
+  interpreter's `bigint` values do not wrap (see §10).
+- Strings: double-quoted; escapes `\\n \\t \\r \\\" \\\\`. Embedded
+  NUL characters are not supported yet: the `\\0` escape and raw NUL
+  bytes in literals are rejected (KRY1003) rather than silently
+  truncating in native code. Length-aware strings are planned.
+- Keywords: `let const say true false fn if else while return mut
+  struct enum import match spawn`. `mut` is used in `&mut` borrowing
+  syntax. `spawn` may not be used as an identifier.
 - Semicolons are optional statement terminators.
 
-## 3. Grammar (EBNF)
+## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4)
 
 ```ebnf
-program       = { functionDecl | statement } EOF ;
+program       = { declaration | statement } EOF ;
+declaration   = functionDecl | structDecl* | enumDecl* | importDecl* ;
 functionDecl  = "fn" identifier "(" [ param { "," param } ] ")"
                 [ "->" type ] block ;
 param         = identifier ":" type ;
-statement     = declaration | sayStmt | assignment | callStmt
-              | ifStmt | whileStmt | returnStmt | block ;
-declaration   = ("let" | "const") identifier [ ":" type ] "=" expr [";"] ;
+structDecl*   = "struct" identifier "{" field { "," field } "}" ;
+enumDecl*     = "enum" identifier "{" variant { "," variant } "}" ;
+importDecl*   = "import" string ";" ;
+statement     = declarationStmt | sayStmt | assignment | callStmt
+              | ifStmt | whileStmt | returnStmt | matchStmt* | block ;
+declarationStmt = ("let" | "const") identifier [ ":" type ] "=" expr [";"] ;
 sayStmt       = "say" expr [";"] ;
-assignment    = identifier ("="|"+="|"-="|"*="|"/="|"%=") expr [";"] ;
+assignment    = place ("="|"+="|"-="|"*="|"/="|"%=") expr [";"] ;
+place         = identifier | place "." identifier† | place "[" expr "]"† | "*" place ;
 callStmt      = call [";"] ;
 ifStmt        = "if" expr block [ "else" block ] ;
 whileStmt     = "while" expr block ;
 returnStmt    = "return" [ expr ] [";"] ;
+matchStmt*    = "match" expr "{" matchArm { matchArm } "}" ;
+matchArm*     = ( identifier "." identifier | "_" ) "=>" block ;
 block         = "{" { statement } "}" ;
-type          = "i64" | "f64" | "number" | "string" | "bool" | "void" ;
+type          = primitive | identifier | "&" type | "&mut" type | chanType* | arrayType† ;
+chanType*     = "chan" "<" type ">" ;
+arrayType†    = "[" type ";" number "]" ;
 expr          = logicalOr ;
 logicalOr     = logicalAnd { "||" logicalAnd } ;
 logicalAnd    = equality { "&&" equality } ;
@@ -53,25 +67,43 @@ equality      = comparison { ("==" | "!=") comparison } ;
 comparison    = additive { ("<"|"<="|">"|">=") additive } ;
 additive      = multiplicative { ("+"|"-") multiplicative } ;
 multiplicative= unary { ("*"|"/"|"%") unary } ;
-unary         = ("-" | "!") unary | postfix ;
-postfix       = primary [ "(" [ expr { "," expr } ] ")" ] ;
+unary         = ("-" | "!" | "*") unary | borrow | postfix ;
+borrow*       = ("&" | "&mut") unary ;   (* operand must be a place *)
+postfix       = primary { "." identifier | "[" expr "]"† | "(" [ expr { "," expr } ] ")" } ;
 primary       = number | string | "true" | "false" | identifier
-              | "(" expr ")" ;
+              | structLiteral* | spawnExpr* | chanCreate* | arrayLiteral† | "(" expr ")" ;
+arrayLiteral† = "[" expr { "," expr } "]" ;
+structLiteral*= identifier "{" fieldInit { "," fieldInit } "}" ;
+fieldInit*    = identifier ":" expr ;
+spawnExpr*    = "spawn" identifier "(" [ expr { "," expr } ] ")" ;
+chanCreate*   = "chan" "<" type ">" "(" ")" ;
 ```
 
 Only named functions (user `fn`s or built-ins) can be called.
-Functions exist only at the top level; nested function declarations
-are a syntax error. The name `main` is reserved for the synthesized
-program entry point and cannot be declared as a function.
+Functions, structs, and enums exist only at the top level. The name
+`main` is reserved for the synthesized program entry point and
+cannot be declared as a function; `task` is reserved as a type name
+for spawned-task handles (KRY3017).
 
 ## 4. Types
 
-Concrete types are `i64`, `f64`, `string`, `bool`, and `void`.
+Concrete types are `i64`, `f64`, `string`, `bool`, and `void`, plus:
+
+- user `struct` and `enum` types by name;
+- fixed-size arrays `[T; N]` where `N` is a decimal integer literal
+  with `1 <= N <= 1000000` and `T` is any non-`void` type (KRY3031);
+  arrays nest (`[[i64; 2]; 3]`) and may appear as struct fields,
+  parameters, and return types;
+- references `&T` (shared) and `&mut T` (mutable/exclusive);
+- channels `chan<T>` where `T` is `i64`, `f64`, or `bool` (KRY3029);
+- `task`, the handle returned by `spawn`.
+
 `number` is a legacy annotation accepted only on `let`/`const`
 declarations, where it accepts an `i64` or `f64` initializer and the
 variable then has that concrete type. Using `number` as a parameter
 or return type is an error (KRY3004) asking for `i64` or `f64`.
-See [TYPE-SYSTEM.md](TYPE-SYSTEM.md) for inference and conversion rules.
+See [TYPE-SYSTEM.md](TYPE-SYSTEM.md) for inference, Copy rules, and
+conversion rules.
 
 ## 5. Scope and functions
 
@@ -87,52 +119,155 @@ See [TYPE-SYSTEM.md](TYPE-SYSTEM.md) for inference and conversion rules.
   with a value is required exactly when the return type is non-void.
 - Top-level statements run as the program body (`main`).
 
-## 6. Ownership (summary)
+## 6. Structs, enums, and match
 
-`i64`/`f64`/`bool` are Copy. `string` is move-only: assigning,
-passing by value, or returning a string variable transfers ownership
-and later uses are rejected (KRY4001) until the variable is
-reassigned. Branch and loop merges are conservative. Full details
-and explicit limitations: [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md).
+- `struct Point { x: i64, y: i64 }` declares a record. Fields may not
+  have reference types in v0.3 (KRY4012), may not be `void`, and a
+  struct may not (transitively) contain itself by value (KRY3020).
+- Values are constructed with struct literals
+  `Point { x: 3, y: 4 }` (KRY3021/KRY3022/KRY3023 for unknown struct,
+  unknown field, and missing/duplicate fields). Fields are accessed
+  with `place.field`; moving a non-Copy field out of a struct is
+  rejected (KRY4011) — move the whole value, or copy Copy fields.
+- `enum Dir { North, South, East, West }` declares a unit enum (no
+  payloads in v0.3). Values are written `Dir.East`.
+- `match` requires an enum subject (KRY3026). Arms name variants
+  (`Dir.East => { ... }`) or use the wildcard `_` (`Enum._` is also
+  accepted). Matches must be exhaustive unless a wildcard arm is
+  present (KRY3028); duplicate arms are KRY3027.
 
-## 7. Semantics notes
+## 7. Ownership and borrowing (summary)
 
-- Integer arithmetic is two's-complement wrapping in native code
-  (LLVM plain `add`/`sub`/`mul`; the C backend is built with
-  `-fwrapv`). The interpreter uses `bigint` and does not wrap, so
-  programs that overflow `i64` can diverge between the interpreter
-  and native code. Avoid relying on overflow.
+Full rules: [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md).
+
+- **Copy types**: `i64`, `f64`, `bool`, enums, shared references
+  (`&T`), and structs whose fields are all Copy. Using a Copy value
+  copies it.
+- **Move-only types**: `string`, `&mut T`, `chan<T>`, `task`, and
+  structs with any move-only field. Using a move-only variable
+  (assignment, by-value argument, return, struct storage) transfers
+  it; later uses are KRY4001 until the variable is reassigned.
+- **Borrowing**: `&place` creates a shared borrow, `&mut place` a
+  mutable one. While a borrow is live (non-lexical lifetimes: the
+  borrow ends at its last use), the owner may not be moved
+  (KRY4004), assigned to (KRY4005), or used while mutably borrowed
+  (KRY4006); conflicting borrows are KRY4002/KRY4003. Writing through
+  a shared reference is KRY4007. Mutable references are move-only
+  (KRY4008). `&mut` of a `const` variable is KRY4009. Returning a
+  reference to a local is a dangling reference (KRY4010). Borrowing
+  a reference variable itself is rejected — use `&*r` to reborrow
+  its pointee (KRY4013).
+- **Places**: assignment and borrowing targets are variables, field
+  chains, and dereferences (`*r`). Rebinding a reference variable
+  (`r = &other;`) writes the variable itself and is allowed; writing
+  through it requires `&mut`.
+- `let` variables are mutable; `const` variables reject assignment
+  and `&mut` (KRY3009/KRY4009).
+
+## 8. Modules
+
+`import "path.kr";` (top level only) loads another source file
+relative to the importing file. Only declarations (`fn`, `struct`,
+`enum`) from the imported file are merged; its top-level statements
+do not run. Each file is loaded once (diamond imports are fine);
+cycles and missing files are KRY2005. Imports are resolved by the
+CLI/`loadProgramFromFile`; checking an unresolved program directly
+is also KRY2005. There is one flat namespace across merged files —
+name collisions are ordinary duplicate-declaration errors.
+
+## 9. Concurrency
+
+- `let t: task = spawn worker(args);` starts `worker` as a new task.
+  In native C builds the task is a real OS thread; in the interpreter
+  it is a cooperatively scheduled task with identical channel
+  semantics. Scheduling/interleaving order is **unspecified**;
+  correct programs synchronize through channels and must not depend
+  on interleaving.
+- The spawned function must return `void` (KRY3030) and must be a
+  declared function (not a built-in, KRY3006). Arguments are
+  evaluated in the spawner and transferred by value: non-Copy
+  arguments are moved (the spawner's variable becomes unusable,
+  KRY4001). References may not be passed to spawned tasks (KRY4014).
+  Send results back over a channel.
+- `chan<T>()` creates a channel (`T` ∈ `i64`/`f64`/`bool`, KRY3029).
+  A channel is a single unbounded FIFO queue. `send(c, v)` never
+  blocks. `recv(c)` blocks while the queue is empty. `dup(c)`
+  returns another handle to the same queue — the idiomatic way to
+  give one side of a channel to a spawned task while keeping the
+  other side in the spawner. Handles are move-only, so a transferred
+  endpoint cannot be used by the spawner afterwards.
+- `join(t)` blocks until the task finishes and consumes the handle
+  (joining twice is KRY4001).
+- In the interpreter, a program whose tasks can make no progress
+  (everyone blocked on `recv`/`join`) fails with KRY5005 instead of
+  hanging; native builds would block. Program exit does not wait
+  for detached tasks in native builds — `join` what you spawn.
+- The LLVM backend does not support concurrency constructs in v0.3
+  (KRY3102); use `--backend c`. Concurrency is part of the standard
+  runtime profile only (KRY3101 under `--runtime minimal`).
+
+## 10. Semantics notes
+
+- Integer arithmetic is two's-complement wrapping modulo 2^64 in
+  **all** engines — this is defined language behaviour, not an
+  accident of the backend: the interpreter wraps its `bigint`
+  results (`BigInt.asIntN(64, …)`), the C backend is built with
+  `-fwrapv`, and LLVM uses plain `add`/`sub`/`mul`. Overflow is
+  therefore portable, though relying on it is still poor style.
 - Integer division truncates toward zero; `%` is the matching
   remainder (sign of the dividend). Division by a literal zero is a
   compile-time error (KRY3005). Division by a variable zero throws
   KRY5001 in the interpreter; in native code it is undefined behaviour
-  (typically a trap) — guard divisors in native builds.
+  (typically a trap) — guard divisors in native builds. The one
+  overflowing division, `INT64_MIN / -1`, wraps to `INT64_MIN` in
+  the interpreter and traps natively: the remaining documented
+  division-edge divergence.
 - Mixed `i64`/`f64` arithmetic promotes to `f64`. There is no other
   implicit conversion; use the casts `i64(x)` (truncates toward zero)
   and `f64(x)`.
 - `&&`/`||` short-circuit in all backends. Equality on strings
-  compares contents. `+` on strings is not supported in v0.2
-  (KRY3002) because owned-string concatenation semantics are not yet
+  compares contents. `+` on strings is not supported (KRY3002)
+  because owned-string concatenation semantics are not yet
   implemented.
+- Array indexing is bounds-checked in every engine: an index `< 0`
+  or `>= N` throws **KRY5006** in the interpreter and aborts the
+  program in native builds (the C backend prints `Krypton runtime
+  error: array index out of bounds` to stderr and calls `abort()`;
+  the LLVM backend branches to `call void @abort()`). The check is
+  emitted for every indexing operation, constant or not. `len(array)` is the fixed
+  length `N`; `len(string)` remains the byte length.
+- Array literals `[a, b, c]` infer `[T; 3]` from their elements and
+  require a single element type (KRY3004); an empty literal has no
+  element type and is rejected (KRY3031) — annotate the declaration
+  and initialize differently if an empty collection is needed (none
+  exists yet; see Planned). Moving a non-Copy element out of an
+  array is rejected (KRY4011); Copy elements copy, and whole arrays
+  move/copy as values.
 - `say` prints a newline-terminated line: integers in decimal,
-  `true`/`false` for bools, the string contents for strings. Floats
-  use `%g` in native code (6 significant digits) and JavaScript's
-  shortest-round-trip formatting in the interpreter, so very precise
-  float printing can differ between the interpreter and native builds.
+  `true`/`false` for bools, enum variant names for enums, the string
+  contents for strings. Floats use `%g` in native code (6 significant
+  digits) and JavaScript's shortest-round-trip formatting in the
+  interpreter, so very precise float printing can differ between the
+  interpreter and native builds.
 - Strings in compiled programs reference literals or runtime-allocated
-  buffers (SHA-256 results). v0.2 has no deterministic drop/free:
+  buffers (SHA-256 results). v0.3 has no deterministic drop/free:
   moved-from variables simply become unusable at compile time, and
-  runtime allocations are not freed (see OWNERSHIP doc).
+  runtime allocations (strings, channels, spawn argument packs) are
+  not freed (see OWNERSHIP doc).
 
-## 8. Built-in functions
+## 11. Built-in functions
 
-`len`, `sha256`, `abs`, `min`, `max`, and the casts `i64`, `f64`.
-User code cannot redefine them (KRY3017). See STANDARD-LIBRARY.md.
+`len`, `sha256`, `abs`, `min`, `max`, the casts `i64`/`f64`, and the
+concurrency built-ins `send`, `recv`, `join`, `dup` (plus the `spawn`
+expression and `chan<T>()` creation syntax). User code cannot
+redefine built-ins (KRY3017). See STANDARD-LIBRARY.md. `sha256` and
+all concurrency built-ins require the standard runtime profile
+(KRY3101 under `--runtime minimal`).
 
-## 9. Planned (not in v0.2)
+## 12. Planned (not in v0.4)
 
-Borrowing (`&`/`&mut`, lifetimes), modules/imports, generics,
-structs/enums, closures, arrays/collections, string concatenation,
-error types (`Result`), iterators, async/concurrency, FFI `unsafe`
-blocks, WebAssembly and smart-contract targets. Ordering and details:
-ROADMAP.md.
+Generics, closures, dynamic collections (vectors/maps/sets beyond
+fixed-size arrays), string concatenation, reference-typed struct
+fields, string/other channel element types, error types (`Result`),
+iterators, FFI `unsafe` blocks, drop/free semantics, WebAssembly
+and smart-contract targets. Ordering and details: ROADMAP.md.

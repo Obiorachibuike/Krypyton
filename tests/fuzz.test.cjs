@@ -58,5 +58,5 @@ test('lexer rejects invalid characters and escapes with stable codes', () => {
   assert.throws(() => kr.tokenize('let x = @;'), /KRY1001/);
   assert.throws(() => kr.tokenize('say "abc'), /KRY1002/);
   assert.throws(() => kr.tokenize('say "\\q"'), /KRY1003/);
-  assert.throws(() => kr.tokenize('say "a" & "b"'), /KRY1001.*&&/);
+  assert.throws(() => kr.tokenize('say "a" | "b"'), /KRY1001.*\|\|/);
 });

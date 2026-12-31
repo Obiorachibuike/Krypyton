@@ -1,24 +1,31 @@
 # Krypton
 
 A statically typed, compiled, general-purpose programming language in
-early development (currently **v0.2.0**), aimed at systems programming,
+early development (currently **v0.4.0**), aimed at systems programming,
 backend services, blockchain engineering, and defensive security
 tooling. The TypeScript front end compiles Krypton programs to native
 executables through LLVM IR (Clang) or generated C11 (any C compiler);
 compiled programs do not need Node.js.
 
 > **Honest status:** Krypton is a working vertical slice, not yet a
-> production language. It has functions, control flow, a static type
-> checker, an initial ownership (move) checker, an interpreter, two
-> native backends (one verified with GCC in the development sandbox,
-> LLVM codegen verified textually with native execution pending a
-> Clang-equipped environment), a small standard library of built-ins
-> (including SHA-256), and CLI tooling for check/run/build/test/fmt/
-> lint/new. Borrowing/lifetimes, modules, generics, concurrency,
-> networking, a package registry, blockchain nodes, smart-contract
-> compilation, and the Cranelift backend are **planned, not
-> implemented**. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md)
-> for the verified state of every component.
+> production language. It has functions, structs, enums with `match`,
+> control flow, a static type checker with ownership *and* borrowing
+> (compile-time rejection of conflicting borrows, use-after-move,
+> dangling references, and cross-thread references), fixed-size
+> arrays with bounds-checked indexing, file modules
+> (`import`), an interpreter, two native backends (C verified with GCC
+> in the development sandbox including thread-based concurrency; LLVM
+> verified natively in CI for both v0.2 and v0.3), minimal/standard
+> runtime profiles, a small standard library
+> of built-ins (including SHA-256 and channels), a local-path package
+> manager, an LSP server, and CLI tooling for check/run/build/test/
+> fmt/lint/new/add/remove/update/audit/lsp. Generics, closures,
+> dynamic collections, drop/free semantics, networking, a package registry,
+> blockchain nodes, smart-contract compilation, and the Cranelift
+> backend are **planned, not implemented** (concurrency on the LLVM
+> backend is rejected with KRY3102 for now). See
+> [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for the verified
+> state of every component.
 
 ## Quick start
 
@@ -68,14 +75,22 @@ say sum_to(100);
 ```
 
 Language summary: `let`/`const` declarations with optional type
-annotations (`i64`, `f64`, `string`, `bool`; legacy `number` is still
-accepted in `let` annotations), top-level `fn` declarations with calls
-and recursion, `if`/`else`, `while`, assignment and compound
-assignment, comparisons and short-circuit logical operators, explicit
-casts `i64(x)`/`f64(x)`, and the `say` output statement. Strings are
-move-only owned values checked by the ownership analysis; `i64`,
-`f64`, and `bool` are Copy types. See
-[LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) and [TYPE-SYSTEM.md](TYPE-SYSTEM.md).
+annotations (`i64`, `f64`, `string`, `bool`, struct/enum names,
+references `&T`/`&mut T`, `chan<T>`, `task`; legacy `number` is still
+accepted in `let` annotations), top-level `fn`/`struct`/`enum`
+declarations with calls and recursion, `if`/`else`, `while`,
+assignment and compound assignment to places (variables, fields,
+`*r`), `match` over enums, comparisons and short-circuit logical
+operators, explicit casts `i64(x)`/`f64(x)`, the `say` output
+statement, `import "file.kr";` modules, and concurrency via
+`spawn` + typed channels (`send`/`recv`/`dup`/`join`). Strings,
+`&mut` references, channels, and task handles are move-only;
+`i64`, `f64`, `bool`, enums, shared references, and all-Copy structs
+are Copy. See [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md),
+[TYPE-SYSTEM.md](TYPE-SYSTEM.md), and
+[OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md). Runnable
+demos: `examples/borrowing.kr`, `examples/concurrency.kr`,
+`examples/modules/main.kr`.
 
 ## History and compatibility
 
@@ -87,11 +102,15 @@ is sensible: `.cbs` source files still run, the old exported names
 (`ChibuError`, the `compile`/`tokenize`/`Parser`/`interpret`/
 `emitLLVM`/`checkProgram` API) still work, and the original test suite
 still passes. New code should use the `.kr` extension and the
-`KryptonError` name.
+`KryptonError` name. v0.3 is additive: the v0.2 language subset keeps
+its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
+`import`, `spawn`, `chan<T>`) is available on top of it. v0.4 adds
+fixed-size arrays (`[T; N]`, literals, checked indexing) on top of
+that, again additively.
 
 ## Documentation
 
-- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.2)
+- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·
   [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md)
@@ -103,21 +122,36 @@ still passes. New code should use the `.kr` extension and the
 - [INSTALLATION.md](INSTALLATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
   [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md)
 
-## Verification snapshot (2026-12-31)
+## Verification snapshot (2026-12-31, v0.3)
 
-- `npm test` in the development sandbox: **55 passed, 1 skipped, 0
-  failed** (56 total; the skipped test is the LLVM native-conformance
-  run, because Clang is not installed in the sandbox). In GitHub
-  Actions (`.github/workflows/ci.yml`, which installs Clang) the same
-  commit passes with the LLVM native test included — run
-  [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582)
-  at commit `d787eb0` concluded `success`.
+- `npm test` in the development sandbox: **175 passed, 1 skipped, 0
+  failed** (176 total; the skipped test is the LLVM native-conformance
+  run, because Clang is not installed in the sandbox). GitHub Actions
+  (`.github/workflows/ci.yml`, which installs Clang) verifies the LLVM
+  backend natively: v0.2 at commit `d787eb0` (run
+  [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582))
+  and v0.3 (run
+  [53015039988](https://github.com/Obiorachibuike/Krypyton/actions/runs/53015039988))
+  both concluded `success`, including native execution of the v0.3
+  struct/enum/reference IR. The v0.4 array work (commit `235cdc6`)
+  additionally passed run
+  [53020363800](https://github.com/Obiorachibuike/Krypyton/actions/runs/53020363800),
+  including the clang-built `tests/arrays.test.cjs` corpus.
 - Native C-backend executables match the interpreter on the shared
-  conformance corpus in `tests/backends.test.cjs`.
-- Micro-benchmark (`node bench/benchmark.cjs 200000`): interpreter
-  ~103 ms vs native C backend ~2.3 ms median wall time for a 200k-loop
-  program in the sandbox. Indicative only; no Rust/C/Go comparison has
-  been run yet, and none is claimed.
+  corpora in `tests/backends.test.cjs`, `tests/borrowing.test.cjs`,
+  `tests/concurrency.test.cjs` (real pthreads; deterministic
+  outputs by construction), and `tests/arrays.test.cjs` (v0.4
+  fixed-size arrays, including the native out-of-bounds abort).
+- Cross-language micro-benchmark (`node bench/benchmark.cjs 200000`,
+  sandbox): interpreter ~138 ms (single in-process run) vs Krypton
+  C-backend ~2.2 ms and hand-written C ~1.9 ms median wall time
+  including process startup for a 200k-loop program. The harness also
+  runs Rust (`rustc -O`) and Go (`go build`) equivalents and the LLVM
+  backend when those toolchains exist; in the sandbox they are
+  reported as skipped, and **no Rust/Go comparison is claimed** until
+  run on a machine that has them.
 
-Do not claim Rust-level memory safety or performance for Krypton until
-the borrow checker, drop semantics, and comparative benchmarks exist.
+Do not claim Rust-level memory safety or performance for Krypton:
+drop semantics do not exist yet (native allocations leak — see
+OWNERSHIP-AND-BORROWING.md), and no comparative Rust/C/Go benchmark
+has been run yet.

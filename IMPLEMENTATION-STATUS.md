@@ -1,11 +1,13 @@
 # Implementation status
 
-Last verified: 2026-12-31, on branch `arena/ef561d94-krypyton` from
-`d6bfd77`, Krypton v0.2.0.
+Last verified: 2026-12-31, on branch `arena/9b279510-krypyton` from
+`87aa2cf` (the merged v0.2.0); the v0.3.0 release is merged via
+that branch's PR history and v0.4.0 work (fixed-size arrays) is on
+the same branch.
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
-**Clang and Rust were not installed** in that environment (see the
-honest consequences under "Backends").
+**Clang, Rust, and Go were not installed** in that environment (see
+the honest consequences under "Backends" and the v0.3 section).
 
 ## Repository audit (baseline, before v0.2 changes)
 
@@ -93,6 +95,105 @@ zip and the repo could not be built or tested as checked out.
   wall-clock including process startup. Indicative only; no
   Rust/C/Go comparison has been run.
 
+## What v0.3 implements (and how it was verified)
+
+- **Borrowing engine** (`src/semantic.ts`): `&place`/`&mut place`
+  with place-based targets (variables, field chains, `*r`),
+  non-lexical (last-use) borrow regions, and compile-time rejection
+  of conflicting borrows/moves/writes with KRY4001–KRY4014 (shared
+  vs mutable conflicts, assign/move/read while borrowed,
+  write-through-shared, moved `&mut`, `&mut` of `const`, dangling
+  returns, field moves, invalid targets). Copy = `i64`/`f64`/`bool`/
+  enums/shared refs/all-Copy structs; `&mut`, `string`, `chan`,
+  `task`, and non-Copy structs are move-only. Verified by
+  `tests/borrowing.test.cjs` (accept cases, 14 reject cases with
+  exact codes, interpreter == native-C parity). The tests caught
+  one real bug passively shipped in the first cut: rebinding a
+  reference *variable* was mis-rejected as a write through a shared
+  reference (KRY4007); fixed and regression-tested.
+- **Structs, enums, `match`**: declarations, struct literals, field
+  access/assignment, exhaustiveness checking (KRY3021–KRY3028,
+  `Enum._` wildcard accepted). Implemented in parser, checker,
+  interpreter, LLVM (named struct types + GEP places) and C
+  backends; covered by the borrowing/modules/concurrency suites and
+  the textual LLVM tests.
+- **Modules** (`src/loader.ts`): `import "path.kr";` merges another
+  file's declarations (its top-level statements do not run), loads
+  each file once (diamonds OK), and rejects cycles/missing files
+  with KRY2005. Verified by `tests/modules.test.cjs` and
+  `examples/modules/`.
+- **Runtime profiles**: `--runtime minimal|standard` (`--profile`
+  alias) enforced by the checker in every engine. Minimal rejects
+  `sha256` and all concurrency constructs (KRY3101); minimal C
+  output declares no runtime entry points and builds/runs without
+  linking `runtime/krypton_runtime.c` (test-verified). Standard
+  links the runtime (and pthreads for C builds).
+- **Native concurrency**: `spawn f(args) -> task`, `chan<T>()`
+  (`i64`/`f64`/`bool` only, KRY3029), `send`/`recv`/`dup`/`join`.
+  The checker transfers by-value arguments (moved endpoints are
+  unusable afterwards, KRY4001), requires a declared `void` target
+  (KRY3030/KRY3006), and rejects references across threads
+  (KRY4014). The interpreter runs tasks on a cooperative generator
+  scheduler (deadlock → KRY5005 instead of hanging); the C backend
+  compiles `spawn` to real pthreads with mutex/condvar channels
+  (GCC-verified, deterministic outputs). The LLVM backend rejects
+  concurrency with KRY3102 rather than emitting wrong IR.
+  `tests/concurrency.test.cjs`: 23 tests.
+- **Cranelift protocol (not codegen)**: `krypton emit-cranelift`
+  emits the frozen `krypton-cranelift-plan-v1` JSON;
+  `backends/cranelift-helper/` (Rust) validates the marker and
+  exits 2. `build --backend cranelift` still fails with KRY9001.
+  **Not claimed as a backend**: the sandbox has no `rustc` and no
+  crates.io access, so the helper cannot be built here.
+- **Package manager** (`src/package.ts`): `krypton.toml` manifest +
+  `krypton.lock` lockfile; `add` (local path), `remove`, `update`,
+  `audit` wired into the CLI. Honest scope: local path dependencies
+  only — no registry, version solving, or publishing.
+- **Editor tooling**: `src/lsp.ts` stdio language server
+  (diagnostics with KRY codes, hover, document symbols), exercised
+  over real JSON-RPC framing in `tests/lsp.test.cjs`.
+- **Benchmarks**: `bench/benchmark.cjs` now runs one identical
+  workload as interpreter, Krypton-C, Krypton-LLVM, hand-written C,
+  Rust (`rustc -O`), and Go (`go build`), verifying identical
+  results and reporting medians. Sandbox run (200k iterations):
+  interpreter ~138 ms, Krypton C backend ~2.2 ms, hand C ~1.9 ms
+  (median wall time incl. process startup); LLVM/Rust/Go rows
+  reported as skipped (toolchains absent). **No comparative
+  Rust/Go performance claim is made.**
+- **Correctness fixes from the external audit**
+  (`tests/correctness.test.cjs`): interpreter `i64` arithmetic now
+  wraps modulo 2^64 identically to native code (previously unbounded
+  `bigint` diverged on overflow); the `\0` string escape and raw
+  embedded NULs are rejected (KRY1003) instead of silently
+  truncating in NUL-terminated native code — full length-aware
+  strings remain planned. The audit's definite-return concern was
+  checked and **not** reproduced (the analysis already requires
+  both `if`/`else` branches and every `match` arm to return);
+  path-sensitivity is now locked in by tests (while-only returns,
+  falling match arms, nested blocks).
+
+## What v0.4 implements so far (fixed-size arrays)
+
+- **Arrays `[T; N]` end to end**: types in annotations, parameters,
+  returns, and struct fields; literals with a single element type;
+  indexing, element assignment, element borrows (`&mut arr[i]`),
+  fields of elements, nested arrays, and `len(array)`. Checker:
+  KRY3031 (length ∉ [1, 1000000], `void` element, empty literal),
+  KRY3002/KRY3004 (non-array/non-`i64` index), KRY4011 (moving a
+  non-Copy element out), KRY3020 extended through array elements.
+- **Bounds checking in all engines**: interpreter KRY5006; C aborts
+  via `kr_bounds_idx` with a stderr message; LLVM branches to
+  `@abort()`. Verified interpreter-vs-C parity on the sandbox
+  (identical stdout for the array corpus); LLVM emission verified
+  by IR inspection locally, with native execution of the
+  clang-built `tests/arrays.test.cjs` cases gated on CI's Clang.
+- **Parser fix**: call/index/field postfixes now interleave in one
+  loop, so `make()[i]` and `make().x[i]` parse (previously only a
+  trailing call after the loop was accepted).
+- **Not yet in v0.4** (queued after arrays): generics, user error
+  handling (`Result`-style), length-aware strings, typed-IR (KIR)
+  refactor. Nothing below claims them.
+
 ## Test results (actually executed, 2026-12-31)
 
 - Baseline (extracted v0.1): 6 passed, 0 failed.
@@ -101,45 +202,78 @@ zip and the repo could not be built or tested as checked out.
   the sandbox). All C-backend native tests, CLI tests, ownership
   positive/negative tests, formatter idempotence, and fuzz smoke
   tests ran and passed.
+- v0.3: `npm test` → **154 passed, 1 skipped, 0 failed** (155 total).
+  The skip is again the Clang/LLVM native test (no Clang in the
+  sandbox). In GitHub Actions (Clang installed) the suite passes in
+  full, including native execution of the v0.3 struct/enum/reference
+  LLVM lowering (first verified for v0.3 in run 53015039988). New
+  suites: borrowing (incl. native-C parity), modules, concurrency
+  (interpreter scheduling, checker rejects, native pthreads),
+  profiles (incl. compiling minimal C without the runtime), LSP
+  (real protocol), package manager (CLI flows in temp projects),
+  correctness (i64 wrapping parity, definite-return paths, NUL
+  rejection).
+- v0.4 (arrays so far): `npm test` → **175 passed, 1 skipped, 0
+  failed** (176 total), the skip again being local Clang absence.
+  New suite: `tests/arrays.test.cjs` (21 tests) covering
+  all-engine conformance (interpreter = C locally; the LLVM native
+  cases execute in CI where Clang is installed — run
+  [53020363800](https://github.com/Obiorachibuike/Krypyton/actions/runs/53020363800)
+  passed on `235cdc6`, including the clang-built array corpus),
+  IR/C shape assertions, checker
+  rejections (KRY3002/KRY3004/KRY3031/KRY4011),
+  interpreter KRY5006, and the native C abort.
 
 ## Known limitations (do not paper over these)
 
-1. No borrowing/lifetimes/references syntax; ownership is move-only
-   for strings, with conservative branch/loop merging. No drop/free
-   semantics in native code: string runtime allocations leak
-   (documented), which is acceptable for v0.2 programs but is not
-   production memory management.
-2. No modules/imports, generics, structs/enums, arrays/collections,
-   closures, string concatenation, error types, iterators,
-   async/threads, FFI, or `unsafe` blocks.
-3. Native division by zero (variable divisor) is undefined behaviour;
-   only the interpreter raises KRY5001.
-4. i64 overflow wraps natively but not in the interpreter (`bigint`).
-5. Float printing differs in precision between interpreter (JS) and
-   native (`%g`).
-6. LLVM backend not natively executed in the v0.2 sandbox (no Clang;
-   verified in GitHub Actions instead — see above) and not yet run on
-   macOS/Windows; Cranelift not implemented at all; WebAssembly not
-   implemented.
-7. No blockchain/smart-contract/cybersecurity libraries beyond the
+1. **No drop/free semantics.** Moves/borrows are compile-time
+   discipline; native allocations (strings, channels, spawn packs)
+   leak. That bounds program lifetime/memory growth and is not
+   production memory management. No Rust-level memory-safety claim
+   is made until this and item 2 are closed.
+2. Borrowing is deliberately narrower than Rust's: no reference
+   struct fields (KRY4012), no closures capturing borrows, no
+   explicit lifetimes, no generics/traits. Control-flow merging is
+   conservative and may reject some valid programs.
+3. No generics, closures, dynamic collections beyond fixed-size
+   arrays, string concatenation, string channels, length-aware
+   strings (embedded NUL is rejected with KRY1003 rather than
+   truncating silently in native code), `Result`/error types,
+   iterators, FFI/`unsafe`, or WebAssembly target yet.
+4. Documented interpreter/native divergences: variable division by
+   zero is UB natively (KRY5001 only in the interpreter) and
+   `INT64_MIN / -1` wraps in the interpreter but traps natively;
+   float printing precision differs (`%g` vs JS); interpreter
+   deadlocks are KRY5005 while native builds block; native process
+   exit does not wait for detached tasks; array out-of-bounds is
+   KRY5006 in the interpreter but an abort natively (same visible
+   effect: immediate termination). (i64 overflow itself is
+   *not* a divergence any more: all engines wrap modulo 2^64.)
+5. LLVM backend: concurrency rejected (KRY3102); native execution
+   verified in CI on Ubuntu+Clang only — macOS/Windows are not in
+   the CI matrix yet, and the sandbox itself has no Clang.
+6. Cranelift is a protocol + scaffold only (no Rust toolchain or
+   crates.io in the sandbox); no machine code is produced.
+7. Package manager handles local path dependencies only: no
+   registry, version solving, or publishing.
+8. No blockchain/smart-contract/cybersecurity libraries beyond the
    SHA-256 primitive and the security properties of the compiler
    itself. Those docs describe design directions, not shipped code.
-8. Package manager is project scaffolding (`new`/`init`) only; no
-   dependency resolution, lockfiles, registries, or publishing.
-9. No LSP, debugger, profiler, or incremental compilation.
-10. The `minimal`/`standard` runtime-profile option exists in the
-    backend API but does not yet change what gets linked (the C
-    runtime is always linked by `build --backend c`).
+9. No debugger, profiler, or incremental compilation. The LSP covers
+   diagnostics, hover, and document symbols only.
 
 ## Highest-priority next work
 
-1. CI matrix with Clang (and Windows/macOS) so the LLVM native
-   conformance tests actually run; then publish honest backend status.
-2. Borrowing/lifetimes design + implementation, deterministic drop
-   semantics for owned strings (closure of milestone 4).
-3. Modules/imports and the first real standard-library modules
-   (collections, io/fs) written against a documented runtime ABI.
-4. Rust/Cranelift helper implementation with the JSON protocol, but
-   only once a Rust toolchain is available to verify it.
-5. Comparative benchmarks vs C/Rust/Go with a fixed harness before
-   any performance claims.
+1. CI matrix expansion (Clang on macOS/Windows runners) beyond the
+   current Ubuntu-only LLVM verification.
+2. Drop/free (or arena) semantics for owned strings and channels —
+   the prerequisite for any stronger memory-safety claim.
+3. LLVM-backend concurrency (pthread lowering) to close KRY3102.
+4. Generics, user error handling, length-aware strings, and the
+   typed-IR (KIR) refactor (the remaining v0.4 queue), then dynamic
+   collections + first real standard-library modules written
+   against a documented runtime ABI; string channels.
+5. Rust Cranelift helper implementation in a Rust-equipped
+   environment, conformance-tested against the shared corpus.
+6. Comparative benchmarks vs Rust/Go on a machine with those
+   toolchains before any performance claims.

@@ -1,17 +1,109 @@
-import { Expr, FunctionDecl, Program, ResolvedType, Statement } from "./ast";
-import { checkProgram } from "./semantic";
+import { EnumDecl, Expr, FunctionDecl, Program, ResolvedType, Statement } from "./ast";
+import { checkProgram, CheckOptions, isReferenceType } from "./semantic";
 import { KryptonError } from "./token";
 
 /**
- * Tree-walking development interpreter.
+ * Tree-walking development interpreter (v0.3).
  *
- * Values are typed (i64 is carried as a JS bigint so integer arithmetic,
- * truncating division and remainder match the native backends exactly
- * within the documented safe range). Logical operators short-circuit.
- * The interpreter is a development/testing tool; compiled programs use
- * the native backends and do not need a runtime VM.
+ * Values are typed: i64 as bigint (truncating division matches native
+ * code), structs as field maps with value semantics (copied on
+ * store/pass/assign), unit enums as variant-name strings, and
+ * references as pointers to the scope/field slot they borrow, so
+ * writes through &mut are visible to the owner. The checker has
+ * already validated ownership/borrowing; the interpreter trusts it.
+ *
+ * Concurrency (v0.3) runs on a cooperative generator scheduler (see
+ * Scheduler above): each spawned task executes on its own Interpreter
+ * instance, sharing only channel queues and the output sink.
  */
-type Value = bigint | number | string | boolean | undefined;
+type StructValue = { kind: "struct"; typeName: string; fields: Map<string, TypedValue> };
+type RefValue = { kind: "ref"; container: Map<string, TypedValue> | TypedValue[]; key: string | number };
+interface ChanState { queue: TypedValue[] }
+type Value = bigint | number | string | boolean | StructValue | RefValue | ChanState | Task | TypedValue[] | undefined;
+
+/** Read/write through a RefValue (scope/field maps or array element slots). */
+function refGet(ref: RefValue): TypedValue | undefined {
+  return Array.isArray(ref.container) ? ref.container[ref.key as number] : ref.container.get(ref.key as string);
+}
+
+function refSet(ref: RefValue, v: TypedValue): void {
+  if (Array.isArray(ref.container)) ref.container[ref.key as number] = v;
+  else ref.container.set(ref.key as string, v);
+}
+
+/** Scheduler messages: a task yields when it cannot progress further. */
+type YieldMsg = { op: "recv"; chan: ChanState } | { op: "join"; task: Task };
+
+interface Task {
+  id: number;
+  gen: Generator<YieldMsg, TypedValue>;
+  done: boolean;
+  result: TypedValue;
+  wait: { kind: "recv"; chan: ChanState } | { kind: "join"; target: Task } | null;
+  line: number;
+  column: number;
+}
+
+const VOID_VALUE: TypedValue = { type: "void", value: undefined };
+
+/**
+ * Cooperative scheduler for spawned tasks. Execution is generator
+ * based: a task runs until it blocks (empty channel receive or join
+ * of an unfinished task), then the next runnable task runs. Channels
+ * are unbounded, so sends never block. If every remaining task is
+ * blocked, the program is deadlocked (KRY5005) — the interpreter
+ * reports this instead of hanging. Scheduling is deterministic but
+ * otherwise unspecified; programs must not depend on interleaving.
+ */
+class Scheduler {
+  private tasks: Task[] = [];
+  private ready: Task[] = [];
+  private nextId = 1;
+
+  add(gen: Generator<YieldMsg, TypedValue>, line: number, column: number): Task {
+    const t: Task = { id: this.nextId++, gen, done: false, result: VOID_VALUE, wait: null, line, column };
+    this.tasks.push(t);
+    this.ready.push(t);
+    return t;
+  }
+
+  /** Drive all tasks (the main task must already be registered via add()). */
+  run(): void {
+    const blocked = new Set<Task>();
+    const promote = (): void => {
+      for (const t of [...blocked]) {
+        const w = t.wait;
+        if (w && ((w.kind === "recv" && w.chan.queue.length > 0) || (w.kind === "join" && w.target.done))) {
+          blocked.delete(t);
+          t.wait = null;
+          this.ready.push(t);
+        }
+      }
+    };
+    while (this.ready.length > 0) {
+      const t = this.ready.shift()!;
+      const step = t.gen.next();
+      if (step.done) {
+        t.done = true;
+        t.result = step.value;
+        promote();
+        continue;
+      }
+      const y = step.value;
+      t.wait = y.op === "recv" ? { kind: "recv", chan: y.chan } : { kind: "join", target: y.task };
+      blocked.add(t);
+      promote();
+    }
+    const stuck = this.tasks.filter((t) => !t.done);
+    if (stuck.length > 0) {
+      const first = stuck[0];
+      throw new KryptonError(
+        `Deadlock detected: ${stuck.length} task(s) are blocked (on channel receive or join) and no task can make progress`,
+        first.line, first.column, "KRY5005",
+      );
+    }
+  }
+}
 
 interface TypedValue {
   type: ResolvedType;
@@ -36,8 +128,34 @@ function formatValue(tv: TypedValue): string {
     case "f64": return String(tv.value as number);
     case "string": return tv.value as string;
     case "bool": return tv.value === true ? "true" : "false";
-    default: return "void";
+    default:
+      if (tv.type.startsWith("enum:")) return tv.value as string;
+      return "void";
   }
+}
+
+function cloneValue(tv: TypedValue): TypedValue {
+  const v = tv.value;
+  if (tv.type.startsWith("arr:") && Array.isArray(v)) {
+    return { type: tv.type, value: (v as TypedValue[]).map((e) => cloneValue(e)) };
+  }
+  if (v !== null && typeof v === "object" && (v as StructValue).kind === "struct") {
+    const fields = new Map<string, TypedValue>();
+    for (const [k, fv] of (v as StructValue).fields) fields.set(k, cloneValue(fv));
+    return { type: tv.type, value: { kind: "struct", typeName: (v as StructValue).typeName, fields } };
+  }
+  return { type: tv.type, value: tv.value };
+}
+
+/**
+ * Wrap a bigint into the signed 64-bit range (two's complement), so
+ * interpreter i64 arithmetic matches native wrapping exactly.
+ * (Division by zero and INT64_MIN / -1 still diverge: the
+ * interpreter reports KRY5001 for ÷0 and wraps the overflow to
+ * INT64_MIN, while native code traps/UBs — see LANGUAGE-SPEC §10.)
+ */
+function wrapI64(v: bigint): bigint {
+  return BigInt.asIntN(64, v);
 }
 
 function sha256Hex(input: string): string {
@@ -49,29 +167,44 @@ function sha256Hex(input: string): string {
 
 class Interpreter {
   private functions = new Map<string, FunctionDecl>();
+  private enums = new Map<string, EnumDecl>();
   private scopes: Map<string, TypedValue>[] = [];
-  private output: string[] = [];
+  /**
+   * State shared between the main task and every spawned task: the
+   * output sink and the scheduler. Scopes are per-task (each task runs
+   * on its own Interpreter instance), so suspended tasks never see
+   * each other's locals.
+   */
+  private readonly shared: { output: string[]; scheduler: Scheduler };
 
-  constructor(private readonly program: Program) {
+  constructor(private readonly program: Program, shared?: { output: string[]; scheduler: Scheduler }) {
     for (const fn of program.functions) this.functions.set(fn.name, fn);
+    for (const e of program.enums) this.enums.set(e.name, e);
+    this.shared = shared ?? { output: [], scheduler: new Scheduler() };
+  }
+
+  private *mainTask(): Generator<YieldMsg, TypedValue> {
+    this.scopes = [new Map()];
+    yield* this.execBlock(this.program.statements, false);
+    return VOID_VALUE;
   }
 
   run(): string[] {
-    this.scopes = [new Map()];
-    this.execBlock(this.program.statements, false);
-    return this.output;
+    this.shared.scheduler.add(this.mainTask(), 1, 1);
+    this.shared.scheduler.run();
+    return this.shared.output;
   }
 
   runTests(): TestResult[] {
     const results: TestResult[] = [];
     for (const fn of this.program.functions) {
       if (!fn.name.startsWith("test_") || fn.params.length !== 0) continue;
-      const saved = this.output;
-      this.output = [];
-      this.scopes = [new Map()];
+      const interp = new Interpreter(this.program);
       try {
-        const ret = this.callFunction(fn.name, [], fn.line, fn.column);
-        if (fn.name && ret.type === "bool" && ret.value !== true) {
+        const main = interp.shared.scheduler.add(interp.callFunction(fn.name, [], fn.line, fn.column), fn.line, fn.column);
+        interp.shared.scheduler.run();
+        const ret = main.result;
+        if (ret.type === "bool" && ret.value !== true) {
           results.push({ name: fn.name, passed: false, error: "test returned false" });
         } else {
           results.push({ name: fn.name, passed: true });
@@ -79,8 +212,6 @@ class Interpreter {
       } catch (e) {
         const message = e instanceof Error ? e.message.split("\n")[0] : String(e);
         results.push({ name: fn.name, passed: false, error: message });
-      } finally {
-        this.output = saved;
       }
     }
     return results;
@@ -94,63 +225,197 @@ class Interpreter {
     return undefined;
   }
 
-  private assign(name: string, value: TypedValue): void {
+  private scopeOf(name: string): Map<string, TypedValue> {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
-      if (this.scopes[i].has(name)) { this.scopes[i].set(name, value); return; }
+      if (this.scopes[i].has(name)) return this.scopes[i];
     }
-    this.scopes[this.scopes.length - 1].set(name, value);
+    return this.scopes[this.scopes.length - 1];
   }
 
-  private execBlock(stmts: Statement[], newScope: boolean): void {
+  private deref(tv: TypedValue): TypedValue {
+    const v = tv.value;
+    if (v !== null && typeof v === "object" && (v as RefValue).kind === "ref") {
+      const target = refGet(v as RefValue);
+      if (target) return target;
+    }
+    return tv;
+  }
+
+  private isPlace(expr: Expr): boolean {
+    return expr.kind === "variable" || expr.kind === "field" || (expr.kind === "unary" && expr.operator === "*")
+      || (expr.kind === "index" && this.isPlace(expr.object));
+  }
+
+  private arrayBounds(arr: TypedValue[], idx: bigint, expr: Expr): number {
+    if (idx < 0n || idx >= BigInt(arr.length)) {
+      throw new KryptonError(`Array index ${idx} out of bounds for array of length ${arr.length}`, expr.line, expr.column, "KRY5006");
+    }
+    return Number(idx);
+  }
+
+  private structFieldsOf(tv: TypedValue): Map<string, TypedValue> {
+    const target = isReferenceType(tv.type) ? this.deref(tv) : tv;
+    const v = target.value;
+    if (v === null || typeof v !== "object" || (v as StructValue).kind !== "struct") {
+      throw new KryptonError("Internal error: field access on a non-struct value at run time", 1, 1, "KRY5003");
+    }
+    return (v as StructValue).fields;
+  }
+
+  private *getPlace(expr: Expr): Generator<YieldMsg, TypedValue> {
+    switch (expr.kind) {
+      case "variable": {
+        const v = this.lookup(expr.name);
+        if (!v) throw new KryptonError(`Unknown variable '${expr.name}'`, expr.line, expr.column, "KRY3001");
+        return v;
+      }
+      case "field": {
+        if (this.isPlace(expr.object)) {
+          const base = yield* this.getPlace(expr.object);
+          const fields = this.structFieldsOf(base);
+          return fields.get(expr.name) ?? { type: "void", value: undefined };
+        }
+        const obj = yield* this.eval(expr.object);
+        return this.structFieldsOf(obj).get(expr.name) ?? { type: "void", value: undefined };
+      }
+      case "unary": {
+        const operand = yield* this.eval(expr.operand);
+        return this.deref(operand);
+      }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        if (this.isPlace(expr.object)) {
+          const base = yield* this.getPlace(expr.object);
+          const arr = this.deref(base).value as TypedValue[];
+          return arr[this.arrayBounds(arr, idx, expr)];
+        }
+        const obj = this.deref(yield* this.eval(expr.object));
+        const arr = obj.value as TypedValue[];
+        return arr[this.arrayBounds(arr, idx, expr)];
+      }
+      default:
+        return yield* this.eval(expr);
+    }
+  }
+
+  private *placeRef(expr: Expr): Generator<YieldMsg, RefValue> {
+    switch (expr.kind) {
+      case "variable":
+        return { kind: "ref", container: this.scopeOf(expr.name), key: expr.name };
+      case "field": {
+        const base = yield* this.getPlace(expr.object);
+        return { kind: "ref", container: this.structFieldsOf(base), key: expr.name };
+      }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const base = yield* this.getPlace(expr.object);
+        const arr = this.deref(base).value as TypedValue[];
+        return { kind: "ref", container: arr, key: this.arrayBounds(arr, idx, expr) };
+      }
+      case "unary": {
+        const operand = yield* this.eval(expr.operand);
+        const v = operand.value;
+        if (v !== null && typeof v === "object" && (v as RefValue).kind === "ref") return v as RefValue;
+        throw new KryptonError("Internal error: dereference of a non-reference at run time", expr.line, expr.column, "KRY5003");
+      }
+      default:
+        throw new KryptonError("Internal error: invalid borrow target at run time", expr.line, expr.column, "KRY5003");
+    }
+  }
+
+  private *setPlace(expr: Expr, tv: TypedValue): Generator<YieldMsg, void> {
+    const stored = cloneValue(tv);
+    switch (expr.kind) {
+      case "variable":
+        this.scopeOf(expr.name).set(expr.name, stored);
+        return;
+      case "field": {
+        const base = yield* this.getPlace(expr.object);
+        this.structFieldsOf(base).set(expr.name, stored);
+        return;
+      }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const base = yield* this.getPlace(expr.object);
+        const arr = this.deref(base).value as TypedValue[];
+        arr[this.arrayBounds(arr, idx, expr)] = stored;
+        return;
+      }
+      case "unary": {
+        const operand = yield* this.eval(expr.operand);
+        const v = operand.value;
+        if (v !== null && typeof v === "object" && (v as RefValue).kind === "ref") {
+          refSet(v as RefValue, stored);
+          return;
+        }
+        throw new KryptonError("Internal error: dereference assignment through a non-reference", expr.line, expr.column, "KRY5003");
+      }
+      default:
+        throw new KryptonError("Internal error: invalid assignment target at run time", expr.line, expr.column, "KRY5003");
+    }
+  }
+
+  private *execBlock(stmts: Statement[], newScope: boolean): Generator<YieldMsg, void> {
     if (newScope) this.scopes.push(new Map());
     try {
-      for (const stmt of stmts) this.exec(stmt);
+      for (const stmt of stmts) yield* this.exec(stmt);
     } finally {
       if (newScope) this.scopes.pop();
     }
   }
 
-  private exec(stmt: Statement): void {
+  private *exec(stmt: Statement): Generator<YieldMsg, void> {
     switch (stmt.kind) {
       case "declaration": {
-        const v = this.eval(stmt.value);
-        this.scopes[this.scopes.length - 1].set(stmt.name, v);
+        const v = yield* this.eval(stmt.value);
+        this.scopes[this.scopes.length - 1].set(stmt.name, cloneValue(v));
         return;
       }
       case "say": {
-        this.output.push(formatValue(this.eval(stmt.value)));
+        this.shared.output.push(formatValue(yield* this.eval(stmt.value)));
         return;
       }
       case "assignment": {
         if (stmt.operator === "=") {
-          this.assign(stmt.name, this.eval(stmt.value));
+          const value = yield* this.eval(stmt.value);
+          yield* this.setPlace(stmt.target, value);
         } else {
-          const current = this.lookup(stmt.name)!;
-          const rhs = this.eval(stmt.value);
+          const current = yield* this.getPlace(stmt.target);
+          const rhs = yield* this.eval(stmt.value);
           const op = stmt.operator[0];
           const result = this.arithmetic(op as "+" | "-" | "*" | "/" | "%", current, rhs, stmt.line, stmt.column);
-          this.assign(stmt.name, result);
+          yield* this.setPlace(stmt.target, result);
         }
         return;
       }
       case "expression": {
-        this.eval(stmt.value);
+        yield* this.eval(stmt.value);
         return;
       }
       case "if": {
-        if (this.eval(stmt.condition).value === true) this.execBlock(stmt.thenBranch, true);
-        else if (stmt.elseBranch) this.execBlock(stmt.elseBranch, true);
+        if ((yield* this.eval(stmt.condition)).value === true) yield* this.execBlock(stmt.thenBranch, true);
+        else if (stmt.elseBranch) yield* this.execBlock(stmt.elseBranch, true);
         return;
       }
       case "while": {
-        while (this.eval(stmt.condition).value === true) this.execBlock(stmt.body, true);
+        while ((yield* this.eval(stmt.condition)).value === true) yield* this.execBlock(stmt.body, true);
+        return;
+      }
+      case "match": {
+        const subject = yield* this.eval(stmt.subject);
+        for (const arm of stmt.arms) {
+          if (arm.pattern === null || arm.pattern.variant === subject.value) {
+            yield* this.execBlock(arm.body, true);
+            break;
+          }
+        }
         return;
       }
       case "return": {
-        throw new ReturnSignal(stmt.value ? this.eval(stmt.value) : { type: "void", value: undefined });
+        throw new ReturnSignal(stmt.value ? yield* this.eval(stmt.value) : { type: "void", value: undefined });
       }
       case "block": {
-        this.execBlock(stmt.statements, true);
+        yield* this.execBlock(stmt.statements, true);
         return;
       }
     }
@@ -173,15 +438,15 @@ class Interpreter {
     }
     const a = l.value as bigint, b = r.value as bigint;
     switch (op) {
-      case "+": return { type: "i64", value: a + b };
-      case "-": return { type: "i64", value: a - b };
-      case "*": return { type: "i64", value: a * b };
-      case "/": return { type: "i64", value: a / b }; // bigint division truncates toward zero
-      default: return { type: "i64", value: a % b };
+      case "+": return { type: "i64", value: wrapI64(a + b) };
+      case "-": return { type: "i64", value: wrapI64(a - b) };
+      case "*": return { type: "i64", value: wrapI64(a * b) };
+      case "/": return { type: "i64", value: wrapI64(a / b) };
+      default: return { type: "i64", value: wrapI64(a % b) };
     }
   }
 
-  private eval(expr: Expr): TypedValue {
+  private *eval(expr: Expr): Generator<YieldMsg, TypedValue> {
     switch (expr.kind) {
       case "number":
         return expr.isFloat
@@ -194,32 +459,84 @@ class Interpreter {
         if (!v) throw new KryptonError(`Unknown variable '${expr.name}'`, expr.line, expr.column, "KRY3001");
         return v;
       }
-      case "unary": {
-        const v = this.eval(expr.operand);
-        if (expr.operator === "!") return { type: "bool", value: v.value !== true };
-        return v.type === "i64"
-          ? { type: "i64", value: -(v.value as bigint) }
-          : { type: "f64", value: -(v.value as number) };
+      case "field": return yield* this.evalField(expr);
+      case "reference": {
+        const pointee = yield* this.getPlace(expr.operand);
+        const ref = yield* this.placeRef(expr.operand);
+        return {
+          type: `${expr.mutable ? "&mut " : "&"}${pointee.type}`,
+          value: ref,
+        };
       }
-      case "binary": return this.evalBinary(expr);
-      case "call": return this.evalCall(expr);
+      case "structLiteral": {
+        const fields = new Map<string, TypedValue>();
+        for (const f of expr.fields) fields.set(f.name, cloneValue(yield* this.eval(f.value)));
+        return { type: `struct:${expr.typeName}`, value: { kind: "struct", typeName: expr.typeName, fields } };
+      }
+      case "index": {
+        const idx = (yield* this.eval(expr.index)).value as bigint;
+        const obj = this.deref(yield* this.eval(expr.object));
+        const arr = obj.value as TypedValue[];
+        return cloneValue(arr[this.arrayBounds(arr, idx, expr)]);
+      }
+      case "arrayLiteral": {
+        const elements: TypedValue[] = [];
+        for (const el of expr.elements) elements.push(cloneValue(yield* this.eval(el)));
+        return { type: `arr:${elements[0].type}:${elements.length}`, value: elements };
+      }
+      case "unary": return yield* this.evalUnary(expr);
+      case "binary": return yield* this.evalBinary(expr);
+      case "call": return yield* this.evalCall(expr);
+      case "spawn": return yield* this.evalSpawn(expr);
+      case "chanCreate": return { type: `chan:${expr.elem}`, value: { queue: [] } satisfies ChanState };
     }
   }
 
-  private evalBinary(expr: Extract<Expr, { kind: "binary" }>): TypedValue {
+  private *evalSpawn(expr: Extract<Expr, { kind: "spawn" }>): Generator<YieldMsg, TypedValue> {
+    const args: TypedValue[] = [];
+    for (const a of expr.args) args.push(yield* this.eval(a));
+    const child = new Interpreter(this.program, this.shared);
+    const task = this.shared.scheduler.add(child.callFunction(expr.name, args, expr.line, expr.column), expr.line, expr.column);
+    return { type: "task", value: task };
+  }
+
+  private *evalField(expr: Extract<Expr, { kind: "field" }>): Generator<YieldMsg, TypedValue> {
+    if (expr.object.kind === "variable" && this.enums.has(expr.object.name) && !this.lookup(expr.object.name)) {
+      return { type: `enum:${expr.object.name}`, value: expr.name };
+    }
+    if (this.isPlace(expr.object)) return yield* this.getPlace(expr);
+    const obj = yield* this.eval(expr.object);
+    const fields = this.structFieldsOf(obj);
+    const v = fields.get(expr.name);
+    if (!v) throw new KryptonError(`Struct has no field '${expr.name}'`, expr.line, expr.column, "KRY3022");
+    return v;
+  }
+
+  private *evalUnary(expr: Extract<Expr, { kind: "unary" }>): Generator<YieldMsg, TypedValue> {
+    if (expr.operator === "*") {
+      return this.deref(yield* this.eval(expr.operand));
+    }
+    const v = yield* this.eval(expr.operand);
+    if (expr.operator === "!") return { type: "bool", value: v.value !== true };
+    return v.type === "i64"
+      ? { type: "i64", value: wrapI64(-(v.value as bigint)) }
+      : { type: "f64", value: -(v.value as number) };
+  }
+
+  private *evalBinary(expr: Extract<Expr, { kind: "binary" }>): Generator<YieldMsg, TypedValue> {
     const op = expr.operator;
     if (op === "&&") {
-      const l = this.eval(expr.left);
+      const l = yield* this.eval(expr.left);
       if (l.value !== true) return { type: "bool", value: false };
-      return { type: "bool", value: this.eval(expr.right).value === true };
+      return { type: "bool", value: (yield* this.eval(expr.right)).value === true };
     }
     if (op === "||") {
-      const l = this.eval(expr.left);
+      const l = yield* this.eval(expr.left);
       if (l.value === true) return { type: "bool", value: true };
-      return { type: "bool", value: this.eval(expr.right).value === true };
+      return { type: "bool", value: (yield* this.eval(expr.right)).value === true };
     }
-    const l = this.eval(expr.left);
-    const r = this.eval(expr.right);
+    const l = yield* this.eval(expr.left);
+    const r = yield* this.eval(expr.right);
     if (op === "==" || op === "!=") {
       let equal: boolean;
       if (l.type === "i64" && r.type === "i64") equal = l.value === r.value;
@@ -242,46 +559,54 @@ class Interpreter {
     return this.arithmetic(op as "+" | "-" | "*" | "/" | "%", l, r, expr.line, expr.column);
   }
 
-  private evalCall(expr: Extract<Expr, { kind: "call" }>): TypedValue {
-    const args = expr.args.map((a) => this.eval(a));
-    const builtin = this.evalBuiltin(expr.callee, args, expr.line, expr.column);
+  private *evalCall(expr: Extract<Expr, { kind: "call" }>): Generator<YieldMsg, TypedValue> {
+    const args: TypedValue[] = [];
+    for (const a of expr.args) args.push(yield* this.eval(a));
+    const builtin = yield* this.evalBuiltin(expr.callee, args, expr.line, expr.column);
     if (builtin) return builtin;
     if (!this.functions.has(expr.callee)) {
       throw new KryptonError(`Unknown function '${expr.callee}'`, expr.line, expr.column, "KRY3006");
     }
-    return this.callFunction(expr.callee, args, expr.line, expr.column);
+    return yield* this.callFunction(expr.callee, args, expr.line, expr.column);
   }
 
-  private callFunction(name: string, args: TypedValue[], line: number, column: number): TypedValue {
+  private *callFunction(name: string, args: TypedValue[], line: number, column: number): Generator<YieldMsg, TypedValue> {
     const fn = this.functions.get(name);
     if (!fn) throw new KryptonError(`Unknown function '${name}'`, line, column, "KRY3006");
     const frame = new Map<string, TypedValue>();
     for (let i = 0; i < fn.params.length; i++) {
-      const p = fn.params[i];
-      frame.set(p.name, { type: args[i].type, value: args[i].value });
+      frame.set(fn.params[i].name, cloneValue(args[i]));
     }
     this.scopes.push(frame);
     try {
-      this.execBlock(fn.body, false);
+      yield* this.execBlock(fn.body, false);
     } catch (e) {
       if (e instanceof ReturnSignal) return e.value;
       throw e;
     } finally {
       this.scopes.pop();
     }
-    if ((fn.returnType.name as ResolvedType) === "void") return { type: "void", value: undefined };
+    if (fn.returnType.name === "void") return { type: "void", value: undefined };
     throw new KryptonError(`Function '${name}' finished without returning a value`, fn.line, fn.column, "KRY5003");
   }
 
-  private evalBuiltin(name: string, args: TypedValue[], line: number, column: number): TypedValue | undefined {
+  private *evalBuiltin(name: string, args: TypedValue[], line: number, column: number): Generator<YieldMsg, TypedValue | undefined> {
     switch (name) {
-      case "len":
-        return { type: "i64", value: BigInt(encoder.encode(args[0].value as string).length) };
-      case "sha256":
-        return { type: "string", value: sha256Hex(args[0].value as string) };
+      case "len": {
+        const arg = this.deref(args[0]);
+        if (arg.type.startsWith("arr:")) {
+          return { type: "i64", value: BigInt((arg.value as TypedValue[]).length) };
+        }
+        const s = arg.value as string;
+        return { type: "i64", value: BigInt(encoder.encode(s).length) };
+      }
+      case "sha256": {
+        const s = this.deref(args[0]).value as string;
+        return { type: "string", value: sha256Hex(s) };
+      }
       case "abs":
         return args[0].type === "i64"
-          ? { type: "i64", value: (args[0].value as bigint) < 0n ? -(args[0].value as bigint) : args[0].value }
+          ? { type: "i64", value: wrapI64((args[0].value as bigint) < 0n ? -(args[0].value as bigint) : args[0].value as bigint) }
           : { type: "f64", value: Math.abs(args[0].value as number) };
       case "min": case "max": {
         const pickFirst = args[0].type === "i64"
@@ -293,10 +618,29 @@ class Interpreter {
         if (args[0].type === "i64") return args[0];
         const v = args[0].value as number;
         if (!Number.isFinite(v)) throw new KryptonError("Cannot cast a non-finite f64 value to i64", line, column, "KRY5004");
-        return { type: "i64", value: BigInt(Math.trunc(v)) };
+        return { type: "i64", value: wrapI64(BigInt(Math.trunc(v))) };
       }
       case "f64":
         return args[0].type === "f64" ? args[0] : { type: "f64", value: Number(args[0].value as bigint) };
+      case "send": {
+        const ch = args[0].value as ChanState;
+        ch.queue.push(cloneValue(args[1]));
+        return VOID_VALUE;
+      }
+      case "recv": {
+        const ch = args[0].value as ChanState;
+        while (ch.queue.length === 0) yield { op: "recv", chan: ch };
+        return ch.queue.shift()!;
+      }
+      case "join": {
+        const t = args[0].value as Task;
+        while (!t.done) yield { op: "join", task: t };
+        return VOID_VALUE;
+      }
+      case "dup":
+        // Channel handles are shared references; duplicating returns
+        // another handle to the same queue.
+        return args[0];
       default:
         return undefined;
     }
@@ -307,9 +651,9 @@ function toNumber(tv: TypedValue): number {
   return tv.type === "i64" ? Number(tv.value as bigint) : (tv.value as number);
 }
 
-export function interpret(program: Program): string[] {
+export function interpret(program: Program, options?: CheckOptions): string[] {
   try {
-    checkProgram(program);
+    checkProgram(program, options);
     return new Interpreter(program).run();
   } catch (e) {
     if (e instanceof RangeError) throw new KryptonError("Recursion limit exceeded in the interpreter", 1, 1, "KRY5002");
@@ -317,9 +661,9 @@ export function interpret(program: Program): string[] {
   }
 }
 
-export function runTests(program: Program): TestResult[] {
+export function runTests(program: Program, options?: CheckOptions): TestResult[] {
   try {
-    checkProgram(program);
+    checkProgram(program, options);
     return new Interpreter(program).runTests();
   } catch (e) {
     if (e instanceof RangeError) throw new KryptonError("Recursion limit exceeded in the interpreter", 1, 1, "KRY5002");

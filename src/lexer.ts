@@ -3,19 +3,20 @@ import { KryptonError, Token, TokenKind } from "./token";
 const keywords: Record<string, TokenKind> = {
   let: "let", const: "const", say: "say", true: "true", false: "false",
   fn: "fn", if: "if", else: "else", while: "while", return: "return", mut: "mut",
+  struct: "struct", enum: "enum", import: "import", match: "match", spawn: "spawn",
 };
 
 const twoChar: Record<string, TokenKind> = {
   "==": "equalEqual", "!=": "bangEqual", "<=": "lessEqual", ">=": "greaterEqual",
-  "&&": "andAnd", "||": "orOr", "->": "arrow",
+  "&&": "andAnd", "||": "orOr", "->": "arrow", "=>": "fatArrow",
   "+=": "plusEqual", "-=": "minusEqual", "*=": "starEqual", "/=": "slashEqual", "%=": "percentEqual",
 };
 
 const single: Record<string, TokenKind> = {
   ":": "colon", ";": "semicolon", "=": "equal", "+": "plus", "-": "minus",
   "*": "star", "/": "slash", "%": "percent", "(": "leftParen", ")": "rightParen",
-  "{": "leftBrace", "}": "rightBrace", ",": "comma",
-  "<": "less", ">": "greater", "!": "bang",
+  "{": "leftBrace", "}": "rightBrace", ",": "comma", "[": "leftBrack", "]": "rightBrack",
+  "<": "less", ">": "greater", "!": "bang", "&": "amp", ".": "dot",
 };
 
 export function tokenize(source: string): Token[] {
@@ -65,9 +66,20 @@ export function tokenize(source: string): Token[] {
         if (source[i] === "\\") {
           i++; column++;
           const escaped = source[i];
-          const map: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", '"': '"', "\\": "\\" };
-          if (escaped === undefined || map[escaped] === undefined) throw new KryptonError(`Unsupported escape sequence '\\${escaped ?? ""}' (supported: \\n \\t \\r \\0 \\" \\\\)`, line, column, "KRY1003");
+          if (escaped === "0") {
+            throw new KryptonError(
+              "Escape sequence '\\0' is not supported: strings cannot contain embedded NUL characters yet (native backends use NUL-terminated strings; length-aware strings are planned)",
+              line, column, "KRY1003",
+            );
+          }
+          const map: Record<string, string> = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\" };
+          if (escaped === undefined || map[escaped] === undefined) throw new KryptonError(`Unsupported escape sequence '\\${escaped ?? ""}' (supported: \\n \\t \\r \\" \\\\)`, line, column, "KRY1003");
           value += map[escaped]; i++; column++;
+        } else if (source[i] === "\0") {
+          throw new KryptonError(
+            "Embedded NUL character in string literal is not supported yet (length-aware strings are planned)",
+            line, column, "KRY1003",
+          );
         } else { value += source[i++]; column++; }
       }
       if (source[i] !== '"') throw new KryptonError("Unterminated string literal", startLine, startColumn, "KRY1002");
@@ -78,8 +90,8 @@ export function tokenize(source: string): Token[] {
     const pair = source.slice(i, i + 2);
     const pairKind = twoChar[pair];
     if (pairKind) { i += 2; column += 2; push(pairKind, start, startLine, startColumn); continue; }
-    if (ch === "&" || ch === "|") {
-      throw new KryptonError(`Unexpected character '${ch}' (use '${ch}${ch}' for the logical operator)`, line, column, "KRY1001");
+    if (ch === "|") {
+      throw new KryptonError(`Unexpected character '${ch}' (use '||' for the logical operator)`, line, column, "KRY1001");
     }
     const kind = single[ch];
     if (kind) { i++; column++; push(kind, start, startLine, startColumn); continue; }

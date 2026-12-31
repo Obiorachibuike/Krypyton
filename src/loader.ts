@@ -1,0 +1,72 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { Program } from "./ast";
+import { tokenize } from "./lexer";
+import { Parser } from "./parser";
+import { KryptonError } from "./token";
+
+/**
+ * File loader with `import "path.kr";` support (Krypton v0.3).
+ *
+ * Imported files contribute their declarations (functions, structs,
+ * enums); their top-level statements are not executed and not
+ * checked as part of the importing program. Names are merged into
+ * one namespace, so duplicate declarations across files are checker
+ * errors. Imports are resolved relative to the importing file,
+ * loaded once (diamond imports included), and cycles are rejected
+ * with KRY2005. The merged program has an empty `imports` list, so
+ * the checker and backends see a single program.
+ */
+export function loadProgramFromFile(rootPath: string): Program {
+  const rootAbs = resolve(rootPath);
+  const cache = new Map<string, Program>();
+  const included = new Set<string>();
+
+  const readAndParse = (absPath: string, importerDesc: string, line: number, column: number): Program => {
+    const cached = cache.get(absPath);
+    if (cached) return cached;
+    if (!existsSync(absPath)) {
+      if (importerDesc === "") {
+        throw new KryptonError(`Cannot read source file '${absPath}'`, 1, 1, "KRY2002");
+      }
+      throw new KryptonError(`Cannot load import from '${importerDesc}': file not found (${absPath})`, line, column, "KRY2005");
+    }
+    let source: string;
+    try {
+      source = readFileSync(absPath, "utf8");
+    } catch {
+      throw new KryptonError(`Cannot read source file '${absPath}'`, line, column, "KRY2005");
+    }
+    const program = new Parser(tokenize(source)).parse();
+    cache.set(absPath, program);
+    return program;
+  };
+
+  const collect = (absPath: string, stack: string[], importerDesc: string, line: number, column: number): Program => {
+    if (stack.includes(absPath)) {
+      throw new KryptonError(`Import cycle detected involving '${absPath}'`, line, column, "KRY2005");
+    }
+    if (included.has(absPath)) {
+      return { functions: [], structs: [], enums: [], imports: [], statements: [] };
+    }
+    included.add(absPath);
+    const own = readAndParse(absPath, importerDesc, line, column);
+    const merged: Program = { functions: [], structs: [], enums: [], imports: [], statements: [] };
+    const nextStack = [...stack, absPath];
+    for (const imp of own.imports) {
+      const depAbs = resolve(dirname(absPath), imp.path);
+      const dep = collect(depAbs, nextStack, absPath, imp.line, imp.column);
+      merged.functions.push(...dep.functions);
+      merged.structs.push(...dep.structs);
+      merged.enums.push(...dep.enums);
+    }
+    merged.functions.push(...own.functions);
+    merged.structs.push(...own.structs);
+    merged.enums.push(...own.enums);
+    // Only the root file's statements run; imported statements are dropped.
+    if (absPath === rootAbs) merged.statements = own.statements;
+    return merged;
+  };
+
+  return collect(rootAbs, [], "", 1, 1);
+}

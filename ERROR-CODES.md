@@ -14,7 +14,7 @@ The CLI never prints a raw stack trace for these.
 
 | Code | Meaning |
 |---|---|
-| KRY1001 | Unexpected character (including a lone `&`/`|` with a hint) |
+| KRY1001 | Unexpected character (a lone `|` gets a hint suggesting `||`) |
 | KRY1002 | Unterminated string literal |
 | KRY1003 | Unsupported escape sequence in a string |
 
@@ -26,6 +26,8 @@ The CLI never prints a raw stack trace for these.
 | KRY2002 | Cannot read the source file |
 | KRY2003 | Refusing to overwrite an existing project file (`new`/`init`) |
 | KRY2004 | `krypton test` found no `test_*` functions |
+| KRY2005 | Import problems: missing imported file, unreadable import, import cycle; also unresolved imports reaching the checker without the file loader |
+| KRY2006 | Package-manager problems: missing/malformed `krypton.toml`, audit mismatches, invalid dependency operations |
 
 ## Semantic / type checker (3000s)
 
@@ -47,12 +49,41 @@ The CLI never prints a raw stack trace for these.
 | KRY3017 | Duplicate function, redefinition of a built-in, or reserved name `main` |
 | KRY3018 | Unary operator operand has the wrong type |
 | KRY3019 | `if`/`while` condition is not `bool` |
+| KRY3020 | Struct recursively contains itself by value |
+| KRY3021 | Struct literal names an unknown struct |
+| KRY3022 | Access to an unknown struct field |
+| KRY3023 | Struct literal errors (missing or duplicate field) |
+| KRY3024 | `say` on a value that cannot be printed (structs, references, channels, tasks) |
+| KRY3025 | Match/enum errors: unknown variant, or pattern from the wrong enum |
+| KRY3026 | `match` subject is not an enum value |
+| KRY3027 | Duplicate match arm (same variant twice, or two wildcards) |
+| KRY3028 | Non-exhaustive `match` (variants missing and no wildcard); also an enum declared with no variants |
+| KRY3029 | Channel element type is not `i64`, `f64` or `bool` |
+| KRY3030 | Spawned function must return `void` in v0.3 |
+| KRY3031 | Invalid array type or literal: length < 1 or > 1000000, `void` element type, or empty literal with no element type |
+| KRY3101 | Built-in/feature not part of the minimal runtime profile (e.g. `sha256`, `spawn`, channels; rebuild with `--runtime standard`) |
+| KRY3102 | Concurrency (`spawn`, channels, `send`/`recv`/`join`/`dup`) is not supported by the LLVM backend in v0.3 (use `--backend c`) |
 
-## Ownership (4000s)
+## Ownership / borrowing (4000s)
+
+See OWNERSHIP-AND-BORROWING.md for the full rule set.
 
 | Code | Meaning |
 |---|---|
-| KRY4001 | Use of a moved value (see OWNERSHIP-AND-BORROWING.md) |
+| KRY4001 | Use of a moved value |
+| KRY4002 | Cannot create a shared borrow because the value is mutably borrowed |
+| KRY4003 | Cannot create a mutable borrow because the value is already borrowed |
+| KRY4004 | Cannot move a value because it is borrowed |
+| KRY4005 | Cannot assign to a value because it is borrowed |
+| KRY4006 | Cannot use a value because it is mutably borrowed |
+| KRY4007 | Cannot write through a shared reference (or create `&mut` through one) |
+| KRY4008 | Use of a mutable reference after it was moved |
+| KRY4009 | Cannot create a mutable borrow of an immutable (`const`) variable |
+| KRY4010 | Dangling reference: returning a reference to a local value |
+| KRY4011 | Moving a field out of a struct value, out of a borrowed value, out of a dereference, or moving a non-Copy element out of an array |
+| KRY4012 | Struct field has a reference type (not supported in v0.3) |
+| KRY4013 | Invalid assignment/borrow target (including borrowing a reference variable itself; use `&*r`) |
+| KRY4014 | Passing a reference to a spawned task (borrowed data may not cross threads) |
 
 ## Runtime — interpreter (5000s)
 
@@ -62,6 +93,8 @@ The CLI never prints a raw stack trace for these.
 | KRY5002 | Interpreter recursion limit exceeded |
 | KRY5003 | Internal runtime invariant violated (should be unreachable for checked programs) |
 | KRY5004 | Cast of a non-finite `f64` to `i64` |
+| KRY5005 | Interpreter deadlock: all tasks blocked on channel receive/join with no possible progress (native builds would block instead) |
+| KRY5006 | Array index out of bounds at run time (negative or ≥ length); native builds abort instead |
 
 ## Backends / toolchain (9000s)
 

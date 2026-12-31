@@ -1,14 +1,16 @@
 # Backends
 
-Krypton v0.2 has two native backends behind one front end, plus an
+Krypton v0.4 has two native backends behind one front end, plus an
 explicitly unavailable third. All are exercised by the shared
-conformance corpus in `tests/backends.test.cjs`:
+conformance corpus in `tests/backends.test.cjs` (and
+`tests/concurrency.test.cjs` for threads, `tests/arrays.test.cjs`
+for fixed-size arrays):
 
 | Backend | How | Toolchain needed | Verified natively? |
 |---|---|---|---|
-| LLVM (`--backend llvm`, default) | TypeScript emits textual LLVM IR (opaque pointers); CLI invokes `clang` to build the executable, linking `runtime/krypton_runtime.c` | Clang 17+ | **Yes, in CI**: the v0.2 sandbox has no Clang (the test is reported *skipped* there, not passed), but GitHub Actions run [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582) installed Clang and concluded `success` at commit `d787eb0`, which includes building and running the LLVM conformance corpus. macOS/Windows runners are not yet in the matrix. |
-| C (`--backend c`) | TypeScript emits C11; CLI invokes `cc` (`$CC` respected) with `-fwrapv`, linking the runtime | any C11 compiler | **Yes**: GCC 12.2 in the sandbox built and ran the full conformance corpus with output identical to the interpreter, including SHA-256 vectors. |
-| Cranelift (`--backend cranelift`) | planned Rust helper | Rust + Cranelift crates | **No**: the TS adapter throws KRY9001 and the Rust helper under `backends/cranelift-helper/` is a scaffold that exits. Its crate versions are unverified (no Rust toolchain was available). |
+| LLVM (`--backend llvm`, default) | TypeScript emits textual LLVM IR (opaque pointers); CLI invokes `clang` to build the executable, linking `runtime/krypton_runtime.c` in the standard profile | Clang 17+ | **Yes, in CI**: the sandbox has no Clang (the native test is reported *skipped* there, not passed), but GitHub Actions installed Clang and concluded `success` for both v0.2 (run [53008822582](https://github.com/Obiorachibuike/Krypyton/actions/runs/53008822582)) and v0.3 (run [53015039988](https://github.com/Obiorachibuike/Krypyton/actions/runs/53015039988)), building and running the LLVM conformance corpus including the v0.3 struct/enum/reference lowering. Concurrency programs are rejected with KRY3102 (see below). macOS/Windows runners are not yet in the matrix. |
+| C (`--backend c`) | TypeScript emits C11; CLI invokes `cc` (`$CC` respected) with `-fwrapv` and `-pthread`, linking the runtime in the standard profile | any C11 compiler | **Yes**: GCC 12.2 in the sandbox built and ran the conformance corpus and the concurrency corpus (channels, `spawn`/`join`) with output identical to the interpreter, including SHA-256 vectors. |
+| Cranelift (`--backend cranelift`) | Rust helper consuming a JSON plan (`krypton emit-cranelift`) | Rust + Cranelift crates | **No**: the TS side emits the frozen `krypton-cranelift-plan-v1` document, but the Rust helper under `backends/cranelift-helper/` only validates the protocol marker and exits 2; `build --backend cranelift` throws KRY9001. The sandbox has no Rust toolchain and crates.io is unreachable, so no Cranelift code generation is claimed. |
 
 ## LLVM backend specifics
 
@@ -17,6 +19,19 @@ conformance corpus in `tests/backends.test.cjs`:
 - Strings print via a `"%s\n"` format constant, never as the format;
   string equality uses `strcmp`; booleans print as `true`/`false`;
   short-circuit operators use phi nodes.
+- Structs are named LLVM struct types; field places and borrows are
+  addressed with `getelementptr`, so `&x`, `*r`, `p.x` and `&mut`
+  write-through lower to real pointer arithmetic. Enums are `i64`
+  variant tags.
+- Arrays `[T; N]` are LLVM `[N x T]` types (nested arrays nest);
+  literals alloca-and-store, indexing is a bounds-checked GEP
+  (`icmp` against `0` and `N`, branching to `call void @abort()`
+  plus `unreachable` when out of range), and `len` folds to the
+  constant `N`. Arrays pass and return by value like structs.
+- **Concurrency is not supported**: `spawn`, `chan<T>()`, `send`,
+  `recv`, `join`, and `dup` fail emission with **KRY3102** (use
+  `--backend c`). This is a deliberate, loud rejection rather than
+  silently wrong IR.
 - Optimisation flags: `--opt debug` → `-O0`, `--opt release` → `-O2`.
   No debug-info emission yet (planned).
 
@@ -31,30 +46,64 @@ conformance corpus in `tests/backends.test.cjs`:
   compiler accepts it, matching LLVM two's-complement wrap.
 - The generated `.c` file is written next to the output
   (`<output>.c`) so it can be inspected or compiled manually.
+- Structs become C structs (`kr_struct_<Name>`), enums C enums
+  (tag = variant index), and references C pointers (shared
+  references point at `const` pointees); places are C lvalues.
+- Arrays `[T; N]` become a generated wrapper struct
+  `typedef struct { T v[N]; } kr_arr_<elem>_<N>;` (one per distinct
+  array type, emitted in dependency order), so arrays pass/return
+  by value like structs instead of decaying to pointers. Indexing
+  goes through `kr_bounds_idx(idx, N)`, which prints an error to
+  stderr and calls `abort()` when out of range; literals are
+  compound literals `(kr_arr_...){ .v = { ... } }`.
+- **Concurrency**: `spawn` compiles to `pthread_create` via a
+  per-site trampoline (arguments packed by value into a heap
+  struct); channels are mutex/condition-variable queues generated
+  per element type actually used; `join` is `pthread_join`. The
+  CLI always links `-pthread` for C builds. Channels and spawn
+  argument packs are never freed (leaked, like string allocations);
+  `dup` is therefore a plain pointer copy.
+- **Minimal profile**: generated C declares no `kr_sha256_hex` and
+  the CLI does not link `runtime/krypton_runtime.c`; `min`/`max`/
+  `abs` are emitted as `static inline` helpers in every profile.
+  A minimal build thus needs no runtime objects (test-verified).
 
 ## Semantic agreement policy
 
 Both backends implement the same checked AST. Where the platform
 C/LLVM semantics can still diverge from the interpreter, this is
 documented rather than hidden: variable division by zero (undefined
-natively, KRY5001 in the interpreter), i64 overflow (wraps natively,
-bigint in the interpreter), and float-printing precision (`%g`
-vs JS shortest form). The conformance corpus deliberately avoids
-depending on the divergent corners; new corpus cases must pass on
-every available backend.
+natively, KRY5001 in the interpreter) and the `INT64_MIN / -1` edge
+(wraps in the interpreter, traps natively), float-printing precision (`%g`
+vs JS shortest form), task scheduling (native builds use real
+OS threads and process exit does not wait for detached tasks; the
+interpreter schedules cooperatively, runs spawned tasks to
+completion, and reports deadlocks as KRY5005 instead of blocking),
+and array bounds failures (KRY5006 with a location in the
+interpreter; an abort — stderr message in C, bare `abort()` in
+LLVM — natively, with the same program-visible effect of immediate
+termination).
+The conformance corpus deliberately avoids depending on the
+divergent corners; new corpus cases must pass on every available
+backend.
 
 ## Cranelift: remaining work before it may be called a backend
 
-1. Freeze and version the JSON protocol (typed AST → helper).
-2. Implement the helper against pinned Cranelift crates in an
-   environment with a Rust toolchain; vendor/lock versions.
-3. Emit object files via cranelift-object and link with the same
-   runtime; add the shared corpus to its conformance run.
-4. Only then remove the KRY9001 guard.
+Done: the JSON protocol is frozen as `krypton-cranelift-plan-v1`
+(`krypton emit-cranelift` emits it; the Rust helper validates the
+marker). Still required, in an environment with a Rust toolchain
+and crates.io access (the v0.3 sandbox has neither):
+
+1. Pin `cranelift-*` versions in `backends/cranelift-helper/Cargo.toml`
+   and implement the helper: parse the plan, lower functions with
+   cranelift-frontend, emit an object file with cranelift-object.
+2. Link with the same runtime; add the shared corpus to its
+   conformance run.
+3. Only then remove the KRY9001 guard in the TypeScript backend.
 
 ## WebAssembly target
 
 Planned, not implemented. Intended uses: portable builds and
 eventually deterministic smart-contract execution. It will be a
 separate emitter from the checked AST with its own runtime profile;
-see SMART-CONTRACTS.md. No WASM claim is made for v0.2.
+see SMART-CONTRACTS.md. No WASM claim is made for v0.4.
