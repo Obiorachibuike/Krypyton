@@ -1,9 +1,7 @@
 # Implementation status
 
-Last verified: 2026-12-31, on branch `arena/9b279510-krypyton` from
-`87aa2cf` (the merged v0.2.0); the v0.3.0 release is merged via
-that branch's PR history and v0.4.0 work (fixed-size arrays) is on
-the same branch.
+Last verified: 2026-12-31, on `main` at `b87b6e4` (merge of PR #2:
+v0.3.0 plus the v0.4.0 fixed-size-array milestone).
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
 **Clang, Rust, and Go were not installed** in that environment (see

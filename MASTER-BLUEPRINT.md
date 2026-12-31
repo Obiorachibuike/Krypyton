@@ -96,11 +96,12 @@ IMPLEMENTATION-STATUS.md):
 | Profiles | `--runtime minimal|standard` enforced in the checker (KRY3101) |
 | Built-ins | `len`, `sha256` (FIPS 180-4), `abs`, `min`, `max`, `i64`/`f64` casts |
 
-Explicitly **not yet** (v0.4 queue, in order): generics →
-`Result`-style error handling → length-aware strings → typed-IR
-(KIR) refactor. Also absent: closures, dynamic collections
-(vectors/maps), string concatenation, reference struct fields,
-drop/free (native allocations currently leak — documented).
+Explicitly **not yet**: length-aware strings and the memory-safety
+foundation are the v0.5.1 step (in progress on top of v0.4); after
+that, generics → `Result`-style error handling → typed-IR (KIR)
+refactor. Also absent: closures, dynamic collections
+(vectors/maps), reference struct fields, drop/free (native
+allocations currently leak — documented).
 
 ## 4. Compiler and runtime architecture
 
@@ -266,8 +267,8 @@ still to be taken and recorded here when made:
 |---|---|---|
 | v0.1–v0.2 ✅ | Foundation | Source extracted, rename + compat, CI-friendly build/test, LLVM+C backends |
 | v0.3 ✅ | Ownership engine | Structs/enums/`match`, borrowing, modules, profiles, concurrency, package manager (local), LSP |
-| v0.4 🔶 | Complete language core | Fixed-size arrays ✅; then generics, error handling, length-aware strings, typed IR (KIR) |
-| v0.5 | Systems | Drop/free, string operations, dynamic collections, io/fs/path/process/time modules behind a documented runtime ABI; embedded-profile groundwork (freestanding C emission, stage E1 — EMBEDDED.md §9) |
+| v0.4 🔶 | Complete language core | Fixed-size arrays ✅ (PR #2, merged); generics/error handling/typed IR moved to the v0.5 sequence below |
+| v0.5 | Language expansion | String runtime & memory-safety foundation (v0.5.1: length-aware UTF-8 strings, concatenation, indexing/slicing, cross-backend consistency), then drop/free, dynamic collections, `Result`/`Option`, io/fs/path/process/time modules behind a documented runtime ABI; embedded-profile groundwork (freestanding C emission, stage E1 — EMBEDDED.md §9) |
 | v0.6 | Backend & networking | LLVM concurrency, Cranelift codegen in a Rust-equipped environment, networking stack |
 | v0.7 | Blockchain | Byte/serialization/crypto modules; deterministic WASM profile |
 | v0.8 | Cybersecurity | Audited crypto/KDF/CSPRNG modules; defensive tooling examples |
@@ -275,7 +276,7 @@ still to be taken and recorded here when made:
 | v1.0 | Production | Stable spec + compatibility policy, release reproducibility, external security audit, real-world applications |
 
 Detail and ordering rationale: [ROADMAP.md](ROADMAP.md). A version
-is "done" only when its features pass the conformance rule (§2.6).
+is "done" only when its features pass the conformance rule (§2, principle 6).
 
 ## 11. Repository structure
 
@@ -331,7 +332,7 @@ WASM profile, and "Rust-class safety" waits for drop/free.
 
 ## 14. Development order
 
-1. **Krypton Compiler** — reliable language and runtime. ← *here* (v0.4)
+1. **Krypton Compiler** — reliable language and runtime. ← *here* (v0.5.1: string runtime & memory-safety foundation)
 2. **Krypton Build** — consistent project/build workflow (mostly shipped; reproducibility next)
 3. **Krypton Package** — reusable, distributable libraries (local today; registry in v0.9)
 4. **Krypton Docs** — document every implemented feature, continuously
