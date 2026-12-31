@@ -15,7 +15,9 @@ backend tests; Clang 17+ enables the LLVM native-conformance tests
 ## Ground rules (from the project engineering policy)
 
 1. **Inspect before implementing; preserve working code.** The v0.1
-   zip snapshot is historical; evolve the extracted sources, keep
+   sources live extracted in the repo (the former snapshot zip was
+   deleted after extraction and is recoverable from git history);
+   evolve the extracted sources, keep
    `.cbs` files and legacy exported names working unless a change is
    deliberate and documented as breaking.
 2. **No fake implementations.** Do not add syntax the compiler

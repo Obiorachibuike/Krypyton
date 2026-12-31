@@ -59,5 +59,6 @@ instead). See IMPLEMENTATION-STATUS.md.
 TypeScript lexer/parser for `let`/`const`/`say` with literals and
 arithmetic, basic semantic checks, tree-walking interpreter, LLVM IR
 emitter via Clang (`run`/`check`/`emit-llvm`/`build`), 6 tests. The
-original snapshot is preserved as `ChibuScript-v0.1.zip` and its spec
-as `docs/LANGUAGE-SPEC-v0.1.md`.
+original snapshot zip was extracted into the project and subsequently
+deleted (recoverable from git history, commit `d6bfd77`); its spec is
+preserved as `docs/LANGUAGE-SPEC-v0.1.md`.

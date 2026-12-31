@@ -70,4 +70,3 @@ cli               src/cli.ts        commands, tool discovery, diagnostics
 | `bench/` | reproducible micro-benchmark script |
 | `backends/cranelift-helper/` | Rust scaffold (not yet functional) |
 | `docs/LANGUAGE-SPEC-v0.1.md` | frozen historical v0.1 specification |
-| `ChibuScript-v0.1.zip` | untouched original snapshot for reference |

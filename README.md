@@ -79,8 +79,10 @@ move-only owned values checked by the ownership analysis; `i64`,
 
 ## History and compatibility
 
-Krypton began as **ChibuScript**; the original v0.1 snapshot remains in
-`ChibuScript-v0.1.zip` for reference. v0.2 keeps compatibility where it
+Krypton began as **ChibuScript**. Its original v0.1 snapshot
+(`ChibuScript-v0.1.zip`) was fully extracted into this repository and
+then deleted at the maintainer's request; it remains recoverable from
+git history (commit `d6bfd77`). v0.2 keeps compatibility where it
 is sensible: `.cbs` source files still run, the old exported names
 (`ChibuError`, the `compile`/`tokenize`/`Parser`/`interpret`/
 `emitLLVM`/`checkProgram` API) still work, and the original test suite

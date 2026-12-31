@@ -30,7 +30,8 @@ zip and the repo could not be built or tested as checked out.
   files at the repo root (`src/`, `tests/`, `examples/`,
   `backends/`), renamed ChibuScript → Krypton, with `.cbs` files and
   legacy exported names (`ChibuError`) kept working. The original zip
-  is retained untouched as a historical snapshot.
+  was deleted after extraction (2026-12-31, maintainer request); it
+  remains recoverable from git history at commit `d6bfd77`.
 - **Lexer**: `fn if else while return` keywords; comparison, logical,
   modulo, compound-assignment, arrow and brace/comma tokens; float
   exponents; `\r`/`\0` escapes; stable error codes (KRY100x) with

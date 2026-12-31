@@ -38,6 +38,7 @@ rather than passed.
   `npm run build` / `npm test`), and `build` writes the generated
   `<output>.ll` or `<output>.c` next to the executable for
   inspection. `dist/` and `node_modules/` are git-ignored.
-- The historical `ChibuScript-v0.1.zip` in the repo root is a
-  reference snapshot only; the live sources are at the root in
-  `src/`, `examples/`, and `tests/`.
+- The live sources are at the root in `src/`, `examples/`, and
+  `tests/`. The original `ChibuScript-v0.1.zip` snapshot was extracted
+  into the project and then deleted; it is recoverable from git
+  history (commit `d6bfd77`) if ever needed.
