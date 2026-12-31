@@ -4,7 +4,9 @@ Milestones are ordered by dependency, not by visibility. A milestone
 is "done" only when its feature works through check → run/compile →
 native execution with tests, per IMPLEMENTATION-STATUS.md. For the
 vision, ecosystem products, and version themes behind this list,
-see [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md).
+see [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md); for the embedded
+target design (profiles, architectures, staged milestones), see
+[EMBEDDED.md](EMBEDDED.md).
 
 1. **Foundation** — ✅ v0.2: source extracted from the v0.1 zip,
    rename to Krypton with compatibility, CI-friendly build/test.
@@ -29,7 +31,9 @@ see [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md).
    Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
    reference lowering awaits CI re-verification. Remaining:
    concurrency lowering (KRY3102 today), macOS/Windows runners,
-   `-O` level verification, debug info.
+   `-O` level verification, debug info, per-target triple/
+   datalayout + cross-compilation for embedded architectures
+   (EMBEDDED.md stage E2).
 7. **Cranelift backend** — 🔶 protocol v1 frozen and emitted by the
    TS side (`emit-cranelift`); Rust helper is still a marker-checking
    scaffold (KRY9001). Blocked on a Rust toolchain environment.
@@ -37,7 +41,8 @@ see [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md).
    minimal/standard profiles, channels, fixed-size arrays (v0.4).
    Next: dynamic collections (vectors/maps), byte buffers,
    io/fs/path/process/time modules behind a documented runtime ABI;
-   length-aware strings.
+   length-aware strings; embedded profile (freestanding emission
+   groundwork, EMBEDDED.md stages E1–E2, then HAL/RTOS).
 9. **Package manager/tooling** — 🔶 v0.3: manifest + lockfile +
    local-path `add`/`remove`/`update`/`audit`. Next: reproducible
    builds; registries/publishing last.

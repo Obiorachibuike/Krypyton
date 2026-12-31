@@ -29,6 +29,12 @@ and defensive security tooling — and, over time, for web, mobile,
 desktop, AI-adjacent automation, games, and embedded/IoT domains.
 Those are ambitions, not current capabilities (§13).
 
+> **One language. Every computing environment.** From embedded
+> devices and operating systems to mobile applications, AI,
+> blockchain, cybersecurity, games, web applications, and cloud
+> infrastructure — one language under several execution profiles
+> (§5), never separate incompatible languages.
+
 ## 2. Design philosophy
 
 Sequenced deliberately: **reliability first, power second,
@@ -66,6 +72,12 @@ adoption third.**
    APIs, the LSP protocol, and shared project metadata
    (`krypton.toml` / `krypton.lock`). No parallel parsers, no
    second opinion about what a program means.
+8. **Designed freestanding from day one.** Embedded is a
+   first-class target, not an afterthought: no hidden hosted
+   assumptions (OS threads, stdout, an implicit heap) anywhere in
+   the language definition. Today's decisions must keep a
+   bare-metal, no-OS profile reachable — see EMBEDDED.md, whose
+   blocker inventory (§8) is maintained against the real emitters.
 
 ## 3. The language today (v0.4.0)
 
@@ -135,7 +147,20 @@ drop/free (native allocations currently leak — documented).
 | Native via C11 | ✅ shipped, GCC-verified | Includes concurrency/pthreads |
 | Cranelift | 🔶 protocol frozen, no codegen | Needs a Rust-toolchain environment (§11) |
 | WebAssembly | ⬜ planned | Separate emitter from the checked AST; intended for portable builds, Docs playground, and the smart-contract profile (SMART-CONTRACTS.md) |
-| Embedded | ⬜ planned | On-ramp is the minimal runtime profile; a future bare-metal profile (no libc assumptions, no allocation) is required before any embedded claim |
+| Embedded | ⬜ designed, not implemented | First-class target (§5.1, EMBEDDED.md): freestanding profile, tiny-MCU → Cortex-A range (ESP32, STM32, AVR, ARM Cortex-M/A, RISC-V), HAL over C interop. The minimal runtime profile is today's on-ramp; no embedded claim exists until stage E1/E2 lands with measured evidence |
+
+### 5.1 Execution profiles
+
+One language under several profiles — checker gates plus
+libraries, never dialects (detail: EMBEDDED.md §2):
+
+| Profile | Scope |
+|---|---|
+| **Krypton Core** | General-purpose programming (today's standard profile) |
+| **Krypton Systems** | Low-level/systems: io/fs/process modules, C interop |
+| **Krypton Embedded** | Microcontrollers and bare-metal firmware; no_std-style, freestanding, linker-script aware |
+| **Krypton Web** | Web apps and WebAssembly; deterministic subset doubles as the smart-contract profile |
+| **Krypton AI** | ML/data libraries for training (Core) and inference (Core/Embedded/Web); libraries, not compiler modes |
 
 ## 6. Ecosystem products
 
@@ -242,7 +267,7 @@ still to be taken and recorded here when made:
 | v0.1–v0.2 ✅ | Foundation | Source extracted, rename + compat, CI-friendly build/test, LLVM+C backends |
 | v0.3 ✅ | Ownership engine | Structs/enums/`match`, borrowing, modules, profiles, concurrency, package manager (local), LSP |
 | v0.4 🔶 | Complete language core | Fixed-size arrays ✅; then generics, error handling, length-aware strings, typed IR (KIR) |
-| v0.5 | Systems | Drop/free, string operations, dynamic collections, io/fs/path/process/time modules behind a documented runtime ABI |
+| v0.5 | Systems | Drop/free, string operations, dynamic collections, io/fs/path/process/time modules behind a documented runtime ABI; embedded-profile groundwork (freestanding C emission, stage E1 — EMBEDDED.md §9) |
 | v0.6 | Backend & networking | LLVM concurrency, Cranelift codegen in a Rust-equipped environment, networking stack |
 | v0.7 | Blockchain | Byte/serialization/crypto modules; deterministic WASM profile |
 | v0.8 | Cybersecurity | Audited crypto/KDF/CSPRNG modules; defensive tooling examples |
