@@ -12,9 +12,11 @@ allocations are now freed deterministically.
   instead of walking the AST. KIR lowering emits `checkrange`
   builtins at conversions into refined types, so range checks
   live in the IR and both backends implement them from it. The
-  AST-based generators are retained dormant (`emitCLegacy` /
-  `emitLLVMLegacy`) until CI's native LLVM execution confirms
-  the KIR emitter, then will be removed. Tests:
+  AST-based generators were retained dormant during the
+  transition and deleted after CI's native LLVM execution
+  confirmed the KIR emitter (which also caught and fixed a
+  by-value `kr_string` ABI mismatch for sha256; the LLVM backend
+  now calls the pointer-form `kr_sha256_hex_p`). Tests:
   `tests/stage5.test.cjs`.
 
 - **Generics** (`fn id<T>(x: T) -> T`, `struct Pair<T> { ... }`):

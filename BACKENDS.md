@@ -104,11 +104,13 @@ Both native backends now generate from the verified KIR module
 walking the AST. `emitC`/`emitLLVM` still re-check and run the
 KIR verification gate first (KRY0002), then lower and generate
 from the module; `emitCFromKir`/`emitLLVMFromKir` are the direct
-KIR entry points. The pre-Stage-5 AST-walking generators are
-retained dormant (`emitCLegacy` in `src/cbackend.ts`,
-`emitLLVMLegacy` in `src/llvm.ts`) until CI's native LLVM runs
-confirm the KIR-based emitter, then they will be deleted. LLVM
-concurrency remains KRY3102 in both generators.
+KIR entry points. The pre-Stage-5 AST-walking generators were
+retained dormant during the transition and deleted once CI's
+native LLVM runs confirmed the KIR-based emitter (PR #4, green).
+LLVM concurrency remains KRY3102. One ABI note: sha256 is called
+through the runtime's pointer-form `kr_sha256_hex_p`, because a
+by-value 24-byte `kr_string` is MEMORY-class (stack/sret) in the
+SysV C ABI but register-passed by a bare LLVM declaration.
 The conformance corpus deliberately avoids depending on the
 divergent corners; new corpus cases must pass on every available
 backend.

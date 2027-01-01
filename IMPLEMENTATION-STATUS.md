@@ -250,8 +250,10 @@ zip and the repo could not be built or tested as checked out.
 - Stage 4 (generics/Option/Result/refinements/capabilities):
   `npm test` → **250 passed, 0 failed, 4 skipped** (254 total).
 - Stage 5 (backends consume KIR): `npm test` → **255 passed,
-  0 failed, 5 skipped** (260 total; skips are LLVM-native, no
-  Clang locally).
+  0 failed, 5 skipped** locally (no Clang in the sandbox; the 5
+  skips are LLVM-native). With a real Clang on PATH: **260
+  passed, 0 failed, 0 skipped**. CI on PR #4: **green**
+  (native C + LLVM conformance included).
   Skips are the LLVM-native tests (no Clang in the sandbox; CI
   covers native execution). One pre-existing message assertion in
   `tests/language.test.cjs` was updated to the Stage 4
@@ -320,10 +322,15 @@ zip and the repo could not be built or tested as checked out.
   `checkrange` via `kr_check_i64_range`. Array-literal elements
   into refined element types are not wrapped (checker literal
   checks still apply; interpreter behaviour unchanged).
-- **Legacy generators dormant**: `emitCLegacy` (`src/cbackend.ts`)
-  and `emitLLVMLegacy` (`src/llvm.ts`) are retained unreferenced
-  until CI's native LLVM execution confirms the KIR emitter;
-  deletion is the follow-up.
+- **Legacy generators deleted**: `emitCLegacy` and
+  `emitLLVMLegacy` were retained unreferenced until CI's native
+  LLVM execution confirmed the KIR emitter, then removed
+  (`src/cbackend.ts` 1206 → 126 lines, `src/llvm.ts` 1488 → 18
+  lines; shared runtime snippets kept). CI confirmation also
+  caught two KIR-LLVM bugs local structural checks missed:
+  types repeated on binary-op second operands, a duplicate
+  `kr_check_i64_range` definition, and the by-value `kr_string`
+  ABI mismatch for sha256 (now pointer-form `kr_sha256_hex_p`).
 - **Verified (this branch)**: `tests/stage5.test.cjs` (6 tests:
   KIR checkrange presence/verifier acceptance, C+LLVM range
   helper emission and emitC==emitCFromKir agreement, in-module
@@ -424,9 +431,8 @@ zip and the repo could not be built or tested as checked out.
 4. Dynamic collections + first real standard-library modules
    written against a documented runtime ABI; string channels.
    (Stage 5 — native code from KIR, including `checkrange`
-   refinement checks in KIR — is done; see the Stage 5 section
-   above. Remaining: delete the dormant legacy AST generators
-   after CI native LLVM confirms, then release-mode optimisation
+   refinement checks in KIR — is done and CI-confirmed; see the
+   Stage 5 section above. Next: release-mode optimisation
    through KIR.)
 5. Rust Cranelift helper implementation in a Rust-equipped
    environment, conformance-tested against the shared corpus.

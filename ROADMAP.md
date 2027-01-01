@@ -36,8 +36,8 @@ target design (profiles, architectures, staged milestones), see
    dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`.
    Stage 5: both native backends generate *from* KIR
    (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries refinement
-   checks (`checkrange`). Legacy AST generators retained dormant
-   until CI native LLVM confirms, then deleted. Next: liveness
+   checks (`checkrange`). Legacy AST generators deleted after CI
+   native LLVM confirmed the KIR emitter. Next: liveness
    analyses and native-output DCE (release mode through KIR),
    removing the legacy generators.
 6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub

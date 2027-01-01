@@ -189,7 +189,7 @@ readable codebase (~5,800 lines) where a new IR layer is affordable.
    frozen protocol.
    ✅ *C and LLVM done*: `emitC`/`emitLLVM` generate from verified
    KIR (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries `checkrange`
-   refinement checks. Legacy AST generators dormant pending CI
+   refinement checks. Legacy AST generators deleted after CI
    native LLVM confirmation. Cranelift codegen still pending a
    Rust toolchain environment.
 5. **Stages 6–8: WASM target, blockchain/secure profiles with
