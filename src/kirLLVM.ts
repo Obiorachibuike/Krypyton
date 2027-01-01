@@ -614,8 +614,8 @@ class KirLLVMModule {
             if (rt === "f64") {
               const m: Record<string, string> = { "+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv", "%": "frem", "<": "olt", "<=": "ole", ">": "ogt", ">=": "oge", "==": "oeq", "!=": "one" };
               const code = m[sym] ?? "fadd";
-              if (["<", "<=", ">", ">=", "==", "!="].includes(sym)) emit(`  ${res} = fcmp ${code} double ${a}, double ${c}`);
-              else emit(`  ${res} = ${code} double ${a}, double ${c}`);
+              if (["<", "<=", ">", ">=", "==", "!="].includes(sym)) emit(`  ${res} = fcmp ${code} double ${a}, ${c}`);
+              else emit(`  ${res} = ${code} double ${a}, ${c}`);
             } else {
               const m: Record<string, string> = { "+": "add", "-": "sub", "*": "mul", "/": "sdiv", "%": "srem" };
               const cm: Record<string, string> = { "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge", "==": "eq", "!=": "ne" };
@@ -807,8 +807,8 @@ class KirLLVMModule {
         const isMin = name === "min";
         const t = typeOf(instr.args[0]);
         const cond = b.temp();
-        if (t === "f64") b.emit(`  ${cond} = fcmp ${isMin ? "olt" : "ogt"} double ${a(0)}, double ${a(1)}`);
-        else b.emit(`  ${cond} = icmp ${isMin ? "slt" : "sgt"} i64 ${a(0)}, i64 ${a(1)}`);
+        if (t === "f64") b.emit(`  ${cond} = fcmp ${isMin ? "olt" : "ogt"} double ${a(0)}, ${a(1)}`);
+        else b.emit(`  ${cond} = icmp ${isMin ? "slt" : "sgt"} i64 ${a(0)}, ${a(1)}`);
         b.emit(`  ${res} = select i1 ${cond}, ${llType(t)} ${a(0)}, ${llType(t)} ${a(1)}`);
         return;
       }
@@ -907,7 +907,6 @@ export function emitLLVMFromKir(mod: KirModule, profile: "minimal" | "standard" 
     "declare i32 @putchar(i32)",
     "declare ptr @malloc(i64)",
     "declare void @free(ptr)",
-    "declare i64 @kr_check_i64_range(i64, i64, i64)",
     "declare i64 @strlen(ptr)",
     "declare ptr @memcpy(ptr, ptr, i64)",
     "@stdout = external global ptr",

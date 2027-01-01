@@ -379,7 +379,7 @@ test('llvm: IR contains clones, synthesized structs, and the range helper', () =
   assert.match(ir, /%struct\.Result__i64_string = type/);
   assert.match(ir, /define %struct\.Option__i64 @__kr_some_i64/);
   assert.match(ir, /@__kr_gen_id__i64/);
-  assert.match(ir, /declare i64 @kr_check_i64_range\(i64, i64, i64\)/);
+  assert.match(ir, /define i64 @kr_check_i64_range\(i64 %v, i64 %lo, i64 %hi\)/); // Stage 5: defined in-module, never declared+defined
 });
 
 test('native LLVM: generics + Option/Result match interpreter', { skip: !HAS_CLANG }, () => {

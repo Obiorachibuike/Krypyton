@@ -17,7 +17,7 @@ const HAS_CLANG = hasTool('clang');
 test('LLVM: mixed int/float arithmetic emits a real sitofp instruction', () => {
   const ir = kr.emitLLVM(parse(`say 1 + 2.5; say 7.0 / 2;`));
   assert.match(ir, /%v\d+ = sitofp i64 %v\d+ to double/); // Stage 5: KIR cast on SSA temp
-  assert.match(ir, /fdiv double %v\d+, double %v\d+/); // Stage 5: SSA operands
+  assert.match(ir, /fdiv double %v\d+, %v\d+/); // Stage 5: SSA operands (no type on 2nd operand)
   assert.doesNotMatch(ir, /fadd double [^\n]*sitofp/);
 });
 
