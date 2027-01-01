@@ -26,7 +26,7 @@ function llType(t: ResolvedType): string {
   switch (t) {
     case "i64": return "i64";
     case "f64": return "double";
-    case "string": return "ptr";
+    case "string": return "%kr_string";
     case "bool": return "i1";
     default: return "void";
   }
@@ -105,6 +105,11 @@ class ModuleGen {
   sigs = new Map<string, FnSig>();
   structs = new Map<string, StructInfo>();
   enums = new Map<string, EnumInfo>();
+  /** Which emitted string helpers the program needs (v0.5.1 length-aware strings). */
+  strConcatUsed = false;
+  strAtUsed = false;
+  strSliceUsed = false;
+  strCharsUsed = false;
 
   nextId(): number { return this.idCounter++; }
 
@@ -188,6 +193,58 @@ class ModuleGen {
     return { ptr: out, type: elemType };
   }
 
+  /**
+   * Static type of a place-shaped expression without emitting code
+   * (slot/struct lookups only). Used to dispatch string indexing
+   * before place addressing, since string elements are not places.
+   */
+  private placeStaticType(b: Builder, expr: Expr): ResolvedType | undefined {
+    switch (expr.kind) {
+      case "variable": return b.tryLookup(expr.name)?.type;
+      case "field": {
+        const pt = this.placeStaticType(b, expr.object);
+        if (!pt) return undefined;
+        const u = underlyingType(pt);
+        if (!u.startsWith("struct:")) return undefined;
+        const info = this.structs.get(u.slice(7));
+        return info?.fields.find((f) => f.name === expr.name)?.type;
+      }
+      case "index": {
+        const pt = this.placeStaticType(b, expr.object);
+        if (!pt) return undefined;
+        const u = underlyingType(pt);
+        return u.startsWith("arr:") ? arrayElemType(u) : undefined;
+      }
+      case "unary": {
+        if (expr.operator !== "*") return undefined;
+        const ot = this.exprStaticType(b, expr.operand);
+        const r = ot ? refInfo(ot) : null;
+        return r ? r.inner : undefined;
+      }
+      default: return undefined;
+    }
+  }
+
+  private exprStaticType(b: Builder, expr: Expr): ResolvedType | undefined {
+    const pt = this.placeStaticType(b, expr);
+    if (pt) return pt;
+    if (expr.kind === "call") return this.sigs.get(expr.callee)?.returnType;
+    if (expr.kind === "string") return "string";
+    return undefined;
+  }
+
+  private genStringAt(b: Builder, obj: Operand, idx: Operand): Operand {
+    this.strAtUsed = true;
+    const out = b.temp();
+    b.emit(`  ${out} = call %kr_string @kr_str_at(%kr_string ${obj.value}, i64 ${idx.value})`);
+    return { value: out, type: "string" };
+  }
+
+  private asStringValue(b: Builder, obj: Operand): Operand {
+    const r = refInfo(obj.type);
+    return r ? this.load(b, obj.value, r.inner) : obj;
+  }
+
   /** Address of the object a field is accessed through, plus its (underlying) type. */
   private objectAddress(b: Builder, expr: Expr): { ptr: string; type: ResolvedType } {
     if (expr.kind === "variable") {
@@ -237,12 +294,39 @@ class ModuleGen {
 
   binaryValues(b: Builder, op: string, l: Operand, r: Operand): Operand {
     const numeric = (t: ResolvedType) => t === "i64" || t === "f64";
+    if (op === "+" && underlyingType(l.type) === "string" && underlyingType(r.type) === "string") {
+      const lv = this.asStringValue(b, l);
+      const rv = this.asStringValue(b, r);
+      this.strConcatUsed = true;
+      const out = b.temp();
+      b.emit(`  ${out} = call %kr_string @kr_str_concat(%kr_string ${lv.value}, %kr_string ${rv.value})`);
+      return { value: out, type: "string" };
+    }
     if ((op === "==" || op === "!=")) {
       if (l.type === "string" && r.type === "string") {
+        const lPtr = b.temp();
+        b.emit(`  ${lPtr} = extractvalue %kr_string ${l.value}, 0`);
+        const lLen = b.temp();
+        b.emit(`  ${lLen} = extractvalue %kr_string ${l.value}, 1`);
+        const rPtr = b.temp();
+        b.emit(`  ${rPtr} = extractvalue %kr_string ${r.value}, 0`);
+        const rLen = b.temp();
+        b.emit(`  ${rLen} = extractvalue %kr_string ${r.value}, 1`);
+        const lenEq = b.temp();
+        b.emit(`  ${lenEq} = icmp eq i64 ${lLen}, ${rLen}`);
+        const ltCond = b.temp();
+        b.emit(`  ${ltCond} = icmp slt i64 ${lLen}, ${rLen}`);
+        const minLen = b.temp();
+        b.emit(`  ${minLen} = select i1 ${ltCond}, i64 ${lLen}, i64 ${rLen}`);
         const cmp = b.temp();
-        b.emit(`  ${cmp} = call i32 @strcmp(ptr ${l.value}, ptr ${r.value})`);
+        b.emit(`  ${cmp} = call i32 @memcmp(ptr ${lPtr}, ptr ${rPtr}, i64 ${minLen})`);
+        const cmpEq = b.temp();
+        b.emit(`  ${cmpEq} = icmp eq i32 ${cmp}, 0`);
+        const eq = b.temp();
+        b.emit(`  ${eq} = and i1 ${lenEq}, ${cmpEq}`);
+        if (op === "==") return { value: eq, type: "bool" };
         const out = b.temp();
-        b.emit(`  ${out} = icmp ${op === "==" ? "eq" : "ne"} i32 ${cmp}, 0`);
+        b.emit(`  ${out} = xor i1 ${eq}, true`);
         return { value: out, type: "bool" };
       }
       if (l.type.startsWith("enum:") && l.type === r.type) {
@@ -300,8 +384,15 @@ class ModuleGen {
         return expr.isFloat
           ? { value: expr.raw, type: "f64" }
           : { value: expr.raw, type: "i64" };
-      case "string":
-        return { value: this.stringConstant(expr.value), type: "string" };
+      case "string": {
+        const ptr = this.stringConstant(expr.value);
+        const len = new TextEncoder().encode(expr.value).length;
+        const t1 = b.temp();
+        b.emit(`  ${t1} = insertvalue %kr_string zeroinitializer, ptr ${ptr}, 0`);
+        const t2 = b.temp();
+        b.emit(`  ${t2} = insertvalue %kr_string ${t1}, i64 ${len}, 1`);
+        return { value: t2, type: "string" };
+      }
       case "bool":
         return { value: expr.value ? "true" : "false", type: "bool" };
       case "variable": {
@@ -311,6 +402,12 @@ class ModuleGen {
       case "field":
         return this.genField(b, expr);
       case "index": {
+        const peek = this.placeStaticType(b, expr.object);
+        if (peek && underlyingType(peek) === "string") {
+          const obj = this.asStringValue(b, this.genExpr(b, expr.object));
+          const idx = this.genExpr(b, expr.index);
+          return this.genStringAt(b, obj, idx);
+        }
         if (this.isPlace(expr.object)) {
           const addr = this.addressOf(b, expr);
           return this.load(b, addr.ptr, addr.type);
@@ -319,6 +416,9 @@ class ModuleGen {
         let obj = this.genExpr(b, expr.object);
         const r = refInfo(obj.type);
         if (r) obj = this.load(b, obj.value, r.inner);
+        if (underlyingType(obj.type) === "string") {
+          return this.genStringAt(b, obj, idx);
+        }
         const ptr = b.slotName();
         b.emit(`  ${ptr} = alloca ${llType(obj.type)}`);
         this.store(b, ptr, obj);
@@ -380,7 +480,7 @@ class ModuleGen {
         return this.genCall(b, expr);
       case "spawn":
       case "chanCreate":
-        throw new KryptonError("spawn/chan<T>() concurrency is not supported by the LLVM backend in v0.3; use --backend c", expr.line, expr.column, "KRY3102");
+        throw new KryptonError("spawn/chan<T>() concurrency is not supported by the LLVM backend yet; use --backend c", expr.line, expr.column, "KRY3102");
     }
   }
 
@@ -440,19 +540,36 @@ class ModuleGen {
           return { value: String(arrayLenOf(underlyingType(args[0].type))), type: "i64" };
         }
         const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
-        b.emit(`  ${out} = call i64 @strlen(ptr ${a.value})`);
+        b.emit(`  ${out} = extractvalue %kr_string ${a.value}, 1`);
         return { value: out, type: "i64" };
+      }
+      case "chars": {
+        const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
+        this.strCharsUsed = true;
+        b.emit(`  ${out} = call i64 @kr_str_chars(%kr_string ${a.value})`);
+        return { value: out, type: "i64" };
+      }
+      case "slice": {
+        const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
+        this.strSliceUsed = true;
+        let endValue = args[2]?.value;
+        if (args.length === 2) {
+          endValue = b.temp();
+          b.emit(`  ${endValue} = call i64 @kr_str_chars(%kr_string ${a.value})`);
+        }
+        b.emit(`  ${out} = call %kr_string @kr_str_slice(%kr_string ${a.value}, i64 ${args[1].value}, i64 ${endValue})`);
+        return { value: out, type: "string" };
       }
       case "sha256": {
         const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
-        b.emit(`  ${out} = call ptr @kr_sha256_hex(ptr ${a.value})`);
+        b.emit(`  ${out} = call %kr_string @kr_sha256_hex(%kr_string ${a.value})`);
         return { value: out, type: "string" };
       }
       case "send":
       case "recv":
       case "join":
       case "dup":
-        throw new KryptonError(`${name} concurrency is not supported by the LLVM backend in v0.3; use --backend c`, expr.line, expr.column, "KRY3102");
+        throw new KryptonError(`${name} concurrency is not supported by the LLVM backend yet; use --backend c`, expr.line, expr.column, "KRY3102");
       case "abs": {
         if (args[0].type === "f64") {
           b.emit(`  ${out} = call double @fabs(double ${args[0].value})`);
@@ -539,8 +656,16 @@ class ModuleGen {
         if (b.dead) return;
         const v = this.genExpr(b, stmt.value);
         if (b.dead) return;
-        if (v.type === "string") {
-          b.emit(`  call i32 (ptr, ...) @printf(ptr @.fmt.str, ptr ${v.value})`);
+        if (underlyingType(v.type) === "string") {
+          const sv = this.asStringValue(b, v);
+          const sPtr = b.temp();
+          b.emit(`  ${sPtr} = extractvalue %kr_string ${sv.value}, 0`);
+          const sLen = b.temp();
+          b.emit(`  ${sLen} = extractvalue %kr_string ${sv.value}, 1`);
+          const outStream = b.temp();
+          b.emit(`  ${outStream} = load ptr, ptr @stdout`);
+          b.emit(`  call i64 @fwrite(ptr ${sPtr}, i64 1, i64 ${sLen}, ptr ${outStream})`);
+          b.emit(`  call i32 @putchar(i32 10)`);
         } else if (v.type === "f64") {
           b.emit(`  call i32 (ptr, ...) @printf(ptr @.fmt.double, double ${v.value})`);
         } else if (v.type === "bool") {
@@ -681,6 +806,201 @@ class ModuleGen {
     return `define i32 @main() {\n${b.lines.join("\n")}\n}`;
   }
 
+  // ---- length-aware string helpers (v0.5.1) ----
+  // Strings are %kr_string = { ptr, i64 byte-length }. Indexing and
+  // slicing are by Unicode code point; out-of-range accesses abort
+  // (the interpreter raises KRY5007 instead). Views are zero-copy:
+  // safe under the current no-free regime because strings are
+  // immutable; concatenation allocates a fresh buffer (not freed yet,
+  // a documented limitation).
+
+  private utf8ConsumedFn(): string[] {
+    const b = new Builder(this);
+    const c8 = b.temp(); b.emit(`  ${c8} = load i8, ptr %p`);
+    const c = b.temp(); b.emit(`  ${c} = zext i8 ${c8} to i64`);
+    const is1 = b.temp(); b.emit(`  ${is1} = icmp ult i64 ${c}, 128`);
+    const ge2 = b.temp(); b.emit(`  ${ge2} = icmp uge i64 ${c}, 192`);
+    const lt2 = b.temp(); b.emit(`  ${lt2} = icmp ult i64 ${c}, 224`);
+    const is2 = b.temp(); b.emit(`  ${is2} = and i1 ${ge2}, ${lt2}`);
+    const ge3 = b.temp(); b.emit(`  ${ge3} = icmp uge i64 ${c}, 224`);
+    const lt3 = b.temp(); b.emit(`  ${lt3} = icmp ult i64 ${c}, 240`);
+    const is3 = b.temp(); b.emit(`  ${is3} = and i1 ${ge3}, ${lt3}`);
+    const ge4 = b.temp(); b.emit(`  ${ge4} = icmp uge i64 ${c}, 240`);
+    const lt4 = b.temp(); b.emit(`  ${lt4} = icmp ult i64 ${c}, 248`);
+    const is4 = b.temp(); b.emit(`  ${is4} = and i1 ${ge4}, ${lt4}`);
+    const n1 = b.temp(); b.emit(`  ${n1} = select i1 ${is4}, i64 4, i64 1`);
+    const n2 = b.temp(); b.emit(`  ${n2} = select i1 ${is3}, i64 3, i64 ${n1}`);
+    const n3 = b.temp(); b.emit(`  ${n3} = select i1 ${is2}, i64 2, i64 ${n2}`);
+    const n = b.temp(); b.emit(`  ${n} = select i1 ${is1}, i64 1, i64 ${n3}`);
+    const tooBig = b.temp(); b.emit(`  ${tooBig} = icmp ugt i64 ${n}, %remaining`);
+    const clamped = b.temp(); b.emit(`  ${clamped} = select i1 ${tooBig}, i64 %remaining, i64 ${n}`);
+    b.emit(`  ret i64 ${clamped}`);
+    return [`define i64 @kr_utf8_consumed(ptr %p, i64 %remaining) {`, ...b.lines, `}`, ""];
+  }
+
+  private strConcatFn(): string[] {
+    const b = new Builder(this);
+    const pa = b.temp(); b.emit(`  ${pa} = extractvalue %kr_string %a, 0`);
+    const la = b.temp(); b.emit(`  ${la} = extractvalue %kr_string %a, 1`);
+    const pb = b.temp(); b.emit(`  ${pb} = extractvalue %kr_string %b, 0`);
+    const lb = b.temp(); b.emit(`  ${lb} = extractvalue %kr_string %b, 1`);
+    const total = b.temp(); b.emit(`  ${total} = add i64 ${la}, ${lb}`);
+    const alloc = b.temp(); b.emit(`  ${alloc} = add i64 ${total}, 1`);
+    const buf = b.temp(); b.emit(`  ${buf} = call ptr @malloc(i64 ${alloc})`);
+    b.emit(`  call ptr @memcpy(ptr ${buf}, ptr ${pa}, i64 ${la})`);
+    const pbEnd = b.temp(); b.emit(`  ${pbEnd} = getelementptr i8, ptr ${buf}, i64 ${la}`);
+    b.emit(`  call ptr @memcpy(ptr ${pbEnd}, ptr ${pb}, i64 ${lb})`);
+    const r0 = b.temp(); b.emit(`  ${r0} = insertvalue %kr_string zeroinitializer, ptr ${buf}, 0`);
+    const r1 = b.temp(); b.emit(`  ${r1} = insertvalue %kr_string ${r0}, i64 ${total}, 1`);
+    b.emit(`  ret %kr_string ${r1}`);
+    return [`define %kr_string @kr_str_concat(%kr_string %a, %kr_string %b) {`, ...b.lines, `}`, ""];
+  }
+
+  private strCharsFn(): string[] {
+    const b = new Builder(this);
+    const p = b.temp(); b.emit(`  ${p} = extractvalue %kr_string %s, 0`);
+    const len = b.temp(); b.emit(`  ${len} = extractvalue %kr_string %s, 1`);
+    const loop = b.label();
+    const step = b.label();
+    const exit = b.label();
+    const nextOff = b.temp();
+    const nextCnt = b.temp();
+    b.branch(loop);
+    b.startBlock(loop);
+    const off = b.temp();
+    const cnt = b.temp();
+    b.emit(`  ${off} = phi i64 [ 0, %entry ], [ ${nextOff}, %${step} ]`);
+    b.emit(`  ${cnt} = phi i64 [ 0, %entry ], [ ${nextCnt}, %${step} ]`);
+    const done = b.temp(); b.emit(`  ${done} = icmp sge i64 ${off}, ${len}`);
+    b.condBranch(done, exit, step);
+    b.startBlock(step);
+    const ptr = b.temp(); b.emit(`  ${ptr} = getelementptr i8, ptr ${p}, i64 ${off}`);
+    const rem = b.temp(); b.emit(`  ${rem} = sub i64 ${len}, ${off}`);
+    const n = b.temp(); b.emit(`  ${n} = call i64 @kr_utf8_consumed(ptr ${ptr}, i64 ${rem})`);
+    b.emit(`  ${nextOff} = add i64 ${off}, ${n}`);
+    b.emit(`  ${nextCnt} = add i64 ${cnt}, 1`);
+    b.branch(loop);
+    b.startBlock(exit);
+    b.emit(`  ret i64 ${cnt}`);
+    return [`define i64 @kr_str_chars(%kr_string %s) {`, ...b.lines, `}`, ""];
+  }
+
+  private strAtFn(): string[] {
+    const b = new Builder(this);
+    const p = b.temp(); b.emit(`  ${p} = extractvalue %kr_string %s, 0`);
+    const len = b.temp(); b.emit(`  ${len} = extractvalue %kr_string %s, 1`);
+    const loop = b.label();
+    const body = b.label();
+    const step = b.label();
+    const hit = b.label();
+    const oob = b.label();
+    const nextOff = b.temp();
+    const nextCur = b.temp();
+    const neg = b.temp(); b.emit(`  ${neg} = icmp slt i64 %idx, 0`);
+    b.condBranch(neg, oob, loop);
+    b.startBlock(loop);
+    const off = b.temp();
+    const cur = b.temp();
+    b.emit(`  ${off} = phi i64 [ 0, %entry ], [ ${nextOff}, %${step} ]`);
+    b.emit(`  ${cur} = phi i64 [ 0, %entry ], [ ${nextCur}, %${step} ]`);
+    const done = b.temp(); b.emit(`  ${done} = icmp sge i64 ${off}, ${len}`);
+    b.condBranch(done, oob, body);
+    b.startBlock(body);
+    const found = b.temp(); b.emit(`  ${found} = icmp eq i64 ${cur}, %idx`);
+    b.condBranch(found, hit, step);
+    b.startBlock(step);
+    const ptr = b.temp(); b.emit(`  ${ptr} = getelementptr i8, ptr ${p}, i64 ${off}`);
+    const rem = b.temp(); b.emit(`  ${rem} = sub i64 ${len}, ${off}`);
+    const n = b.temp(); b.emit(`  ${n} = call i64 @kr_utf8_consumed(ptr ${ptr}, i64 ${rem})`);
+    b.emit(`  ${nextOff} = add i64 ${off}, ${n}`);
+    b.emit(`  ${nextCur} = add i64 ${cur}, 1`);
+    b.branch(loop);
+    b.startBlock(hit);
+    const hptr = b.temp(); b.emit(`  ${hptr} = getelementptr i8, ptr ${p}, i64 ${off}`);
+    const hrem = b.temp(); b.emit(`  ${hrem} = sub i64 ${len}, ${off}`);
+    const hn = b.temp(); b.emit(`  ${hn} = call i64 @kr_utf8_consumed(ptr ${hptr}, i64 ${hrem})`);
+    const r0 = b.temp(); b.emit(`  ${r0} = insertvalue %kr_string zeroinitializer, ptr ${hptr}, 0`);
+    const r1 = b.temp(); b.emit(`  ${r1} = insertvalue %kr_string ${r0}, i64 ${hn}, 1`);
+    b.emit(`  ret %kr_string ${r1}`);
+    b.startBlock(oob);
+    b.emit(`  call void @abort()`);
+    b.emit(`  unreachable`);
+    return [`define %kr_string @kr_str_at(%kr_string %s, i64 %idx) {`, ...b.lines, `}`, ""];
+  }
+
+  private strSliceFn(): string[] {
+    const b = new Builder(this);
+    const p = b.temp(); b.emit(`  ${p} = extractvalue %kr_string %s, 0`);
+    const len = b.temp(); b.emit(`  ${len} = extractvalue %kr_string %s, 1`);
+    const total = b.temp(); b.emit(`  ${total} = call i64 @kr_str_chars(%kr_string %s)`);
+    const walkA = b.label();
+    const stepA = b.label();
+    const walkB = b.label();
+    const stepB = b.label();
+    const hit = b.label();
+    const oob = b.label();
+    const nextOffA = b.temp();
+    const nextCurA = b.temp();
+    const nextOffB = b.temp();
+    const nextCurB = b.temp();
+    const bad1 = b.temp(); b.emit(`  ${bad1} = icmp slt i64 %start, 0`);
+    const bad2 = b.temp(); b.emit(`  ${bad2} = icmp slt i64 %end, %start`);
+    const bad3 = b.temp(); b.emit(`  ${bad3} = icmp sgt i64 %end, ${total}`);
+    const badA = b.temp(); b.emit(`  ${badA} = or i1 ${bad1}, ${bad2}`);
+    const bad = b.temp(); b.emit(`  ${bad} = or i1 ${badA}, ${bad3}`);
+    b.condBranch(bad, oob, walkA);
+    b.startBlock(walkA);
+    const offA = b.temp();
+    const curA = b.temp();
+    b.emit(`  ${offA} = phi i64 [ 0, %entry ], [ ${nextOffA}, %${stepA} ]`);
+    b.emit(`  ${curA} = phi i64 [ 0, %entry ], [ ${nextCurA}, %${stepA} ]`);
+    const doneA = b.temp(); b.emit(`  ${doneA} = icmp sge i64 ${curA}, %start`);
+    b.condBranch(doneA, walkB, stepA);
+    b.startBlock(stepA);
+    const ptrA = b.temp(); b.emit(`  ${ptrA} = getelementptr i8, ptr ${p}, i64 ${offA}`);
+    const remA = b.temp(); b.emit(`  ${remA} = sub i64 ${len}, ${offA}`);
+    const nA = b.temp(); b.emit(`  ${nA} = call i64 @kr_utf8_consumed(ptr ${ptrA}, i64 ${remA})`);
+    b.emit(`  ${nextOffA} = add i64 ${offA}, ${nA}`);
+    b.emit(`  ${nextCurA} = add i64 ${curA}, 1`);
+    b.branch(walkA);
+    b.startBlock(walkB);
+    const offB = b.temp();
+    const curB = b.temp();
+    b.emit(`  ${offB} = phi i64 [ ${offA}, %${walkA} ], [ ${nextOffB}, %${stepB} ]`);
+    b.emit(`  ${curB} = phi i64 [ ${curA}, %${walkA} ], [ ${nextCurB}, %${stepB} ]`);
+    const doneB = b.temp(); b.emit(`  ${doneB} = icmp sge i64 ${curB}, %end`);
+    b.condBranch(doneB, hit, stepB);
+    b.startBlock(stepB);
+    const ptrB = b.temp(); b.emit(`  ${ptrB} = getelementptr i8, ptr ${p}, i64 ${offB}`);
+    const remB = b.temp(); b.emit(`  ${remB} = sub i64 ${len}, ${offB}`);
+    const nB = b.temp(); b.emit(`  ${nB} = call i64 @kr_utf8_consumed(ptr ${ptrB}, i64 ${remB})`);
+    b.emit(`  ${nextOffB} = add i64 ${offB}, ${nB}`);
+    b.emit(`  ${nextCurB} = add i64 ${curB}, 1`);
+    b.branch(walkB);
+    b.startBlock(hit);
+    const lenR = b.temp(); b.emit(`  ${lenR} = sub i64 ${offB}, ${offA}`);
+    const ptrR = b.temp(); b.emit(`  ${ptrR} = getelementptr i8, ptr ${p}, i64 ${offA}`);
+    const r0 = b.temp(); b.emit(`  ${r0} = insertvalue %kr_string zeroinitializer, ptr ${ptrR}, 0`);
+    const r1 = b.temp(); b.emit(`  ${r1} = insertvalue %kr_string ${r0}, i64 ${lenR}, 1`);
+    b.emit(`  ret %kr_string ${r1}`);
+    b.startBlock(oob);
+    b.emit(`  call void @abort()`);
+    b.emit(`  unreachable`);
+    return [`define %kr_string @kr_str_slice(%kr_string %s, i64 %start, i64 %end) {`, ...b.lines, `}`, ""];
+  }
+
+  /** Emitted helper definitions for the string operations actually used. */
+  stringHelperFns(): string[] {
+    if (!this.strConcatUsed && !this.strAtUsed && !this.strSliceUsed && !this.strCharsUsed) return [];
+    const lines: string[] = [];
+    lines.push(...this.utf8ConsumedFn());
+    if (this.strConcatUsed) lines.push(...this.strConcatFn());
+    if (this.strCharsUsed || this.strSliceUsed) lines.push(...this.strCharsFn());
+    if (this.strAtUsed) lines.push(...this.strAtFn());
+    if (this.strSliceUsed) lines.push(...this.strSliceFn());
+    return lines;
+  }
+
   structTypeDefs(): string[] {
     return [...this.structs.values()].map((s) =>
       `%struct.${s.name} = type { ${s.fields.map((f) => llType(f.type)).join(", ")} }`);
@@ -695,13 +1015,18 @@ export function emitLLVM(program: Program, profile: "minimal" | "standard" = "st
   const mainText = gen.genMain(program);
 
   const header = [
-    "; Krypton v0.4 LLVM IR (opaque pointers; requires LLVM 15+)",
+    "; Krypton v0.5.1 LLVM IR (opaque pointers; requires LLVM 15+)",
     "declare i32 @printf(ptr, ...)",
-    "declare i64 @strlen(ptr)",
-    "declare i32 @strcmp(ptr, ptr)",
+    "declare i32 @memcmp(ptr, ptr, i64)",
+    "declare i64 @fwrite(ptr, i64, i64, ptr)",
+    "declare i32 @putchar(i32)",
+    "declare ptr @malloc(i64)",
+    "declare ptr @memcpy(ptr, ptr, i64)",
+    "@stdout = external global ptr",
     "declare double @fabs(double)",
     "declare void @abort()",
-    ...(profile === "standard" ? ["declare ptr @kr_sha256_hex(ptr)"] : []),
+    "%kr_string = type { ptr, i64 }",
+    ...(profile === "standard" ? ["declare %kr_string @kr_sha256_hex(%kr_string)"] : []),
     '@.fmt.int = private unnamed_addr constant [5 x i8] c"%ld\\0A\\00"',
     '@.fmt.double = private unnamed_addr constant [4 x i8] c"%g\\0A\\00"',
     '@.fmt.str = private unnamed_addr constant [4 x i8] c"%s\\0A\\00"',
@@ -711,7 +1036,8 @@ export function emitLLVM(program: Program, profile: "minimal" | "standard" = "st
     ...gen.globals,
     "",
   ];
-  return [...header, ...fnText, ...(fnText.length ? [""] : []), mainText, ""].join("\n");
+  const helpers = gen.stringHelperFns();
+  return [...header, ...fnText, ...(fnText.length ? [""] : []), ...helpers, ...(helpers.length ? [""] : []), mainText, ""].join("\n");
 }
 
 // Re-exported for callers that used the old type map name.

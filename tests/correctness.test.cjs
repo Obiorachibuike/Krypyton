@@ -128,14 +128,14 @@ fn f(d: Dir) -> i64 {
   assert.equal(e.code, 'KRY3012');
 });
 
-// ------------------------------------------------------------ embedded NUL in strings (rejected until length-aware strings)
+// ------------------------------------------------------------ embedded NUL in strings (length-aware since v0.5.1)
 
-test('nul: \\0 escape is rejected with KRY1003 (no silent native truncation)', () => {
-  assert.throws(() => kr.tokenize('say "a\\0b";'), /KRY1003/);
+test('nul: \\0 escape is accepted and counted in the byte length', () => {
+  assert.deepEqual(run('let s: string = "a\\0b"; say len(s);'), ['3']);
 });
 
-test('nul: raw NUL byte inside a string literal is rejected with KRY1003', () => {
-  assert.throws(() => kr.tokenize('say "a\0b";'), /KRY1003/);
+test('nul: raw NUL byte inside a string literal is accepted and counted', () => {
+  assert.deepEqual(run('let s: string = "a\0b"; say len(s);'), ['3']);
 });
 
 test('nul: ordinary escapes still work', () => {

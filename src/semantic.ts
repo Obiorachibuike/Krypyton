@@ -73,7 +73,7 @@ interface InferResult {
   borrows: BorrowRecord[];
 }
 
-export const BUILTIN_NAMES: readonly string[] = ["len", "sha256", "abs", "min", "max", "i64", "f64", "send", "recv", "join", "dup"];
+export const BUILTIN_NAMES: readonly string[] = ["len", "chars", "slice", "sha256", "abs", "min", "max", "i64", "f64", "send", "recv", "join", "dup"];
 
 // ---- type helpers (shared with the backends) ----
 
@@ -210,6 +210,9 @@ class Checker {
     const b = (name: string, params: ResolvedType[], ret: ResolvedType) =>
       this.functions.set(name, { name, params: params.map((t, i) => ({ name: `arg${i}`, type: t })), returnType: ret, builtin: name, line: 1, column: 1 });
     b("len", ["string"], "i64");
+    b("chars", ["string"], "i64");
+    // slice has 2- and 3-argument forms; inferCall/inferBuiltin validate both.
+    b("slice", ["string", "i64"], "string");
     b("sha256", ["string"], "string");
     b("abs", ["i64"], "i64");
     b("min", ["i64", "i64"], "i64");
@@ -777,6 +780,9 @@ class Checker {
       case "index": {
         const parent = this.placeInfo(expr.object, unknownCode);
         const under = underlyingType(parent.type);
+        if (under === "string") {
+          err("Strings are immutable: cannot write to or borrow a single character of a string (build a new string with slice/concatenation instead)", expr.line, expr.column, "KRY4013");
+        }
         if (!under.startsWith("arr:")) {
           err(`Indexing a value of type ${typeDisplay(parent.type)}, which is not an array`, expr.line, expr.column, "KRY3002");
         }
@@ -855,8 +861,14 @@ class Checker {
       if (root.moved) err(`Use of moved value '${root.name}'`, target.line, target.column, "KRY4001");
       this.ensureCanRead(root, opLoc.line, opLoc.column);
     }
-    if (!isNumeric(place.type)) err(`Operator '${stmt.operator}' requires a numeric target, got ${typeDisplay(place.type)}`, stmt.line, stmt.column, "KRY3002");
     const rhs = this.infer(stmt.value, false);
+    if (stmt.operator === "+=" && place.type === "string") {
+      // String concat-assign (v0.5.1): reads (borrows) the place and
+      // rewrites it with the concatenation; the place stays usable.
+      if (rhs !== "string" && underlyingType(rhs) !== "string") err(`Operator '+=' on a string target requires a string operand, got ${typeDisplay(rhs)}`, stmt.value.line, stmt.value.column, "KRY3002");
+      return;
+    }
+    if (!isNumeric(place.type)) err(`Operator '${stmt.operator}' requires a numeric target, got ${typeDisplay(place.type)}`, stmt.line, stmt.column, "KRY3002");
     if (!isNumeric(rhs)) err(`Operator '${stmt.operator}' requires numeric operands`, stmt.value.line, stmt.value.column, "KRY3002");
     if (stmt.operator === "%=" && (place.type !== "i64" || rhs !== "i64")) {
       err("Operator '%=' requires i64 operands", stmt.line, stmt.column, "KRY3002");
@@ -972,6 +984,13 @@ class Checker {
   private inferIndex(expr: Extract<Expr, { kind: "index" }>, moveRoot: boolean): InferResult {
     const obj = this.inferFull(expr.object, false);
     const under = underlyingType(obj.type);
+    if (under === "string") {
+      // Code-point indexing (v0.5.1): s[i] is the one-code-point
+      // string at code-point index i; the source string is borrowed.
+      const idxType = this.infer(expr.index, false);
+      if (idxType !== "i64") err(`String index must be i64, got ${typeDisplay(idxType)}`, expr.index.line, expr.index.column, "KRY3004");
+      return { type: "string", borrows: obj.borrows };
+    }
     if (!under.startsWith("arr:")) {
       err(`Indexing a value of type ${typeDisplay(obj.type)}, which is not an array`, expr.line, expr.column, "KRY3002");
     }
@@ -1103,6 +1122,11 @@ class Checker {
       if (isNumeric(l) && isNumeric(r)) return "bool";
       err(`Operator '${op}' requires numeric operands, got ${typeDisplay(l)} and ${typeDisplay(r)}`, expr.line, expr.column, "KRY3002");
     }
+    if (op === "+" && underlyingType(l) === "string" && underlyingType(r) === "string") {
+      // String concatenation (v0.5.1): operands are borrowed, the
+      // result owns a fresh buffer.
+      return "string";
+    }
     if (!isNumeric(l) || !isNumeric(r)) {
       err(`Arithmetic operator '${op}' requires numeric operands, got ${typeDisplay(l)} and ${typeDisplay(r)}`, expr.line, expr.column, "KRY3002");
     }
@@ -1151,7 +1175,11 @@ class Checker {
   private inferCall(expr: Extract<Expr, { kind: "call" }>): InferResult {
     const sig = this.functions.get(expr.callee);
     if (!sig) err(`Unknown function '${expr.callee}'`, expr.line, expr.column, "KRY3006");
-    if (expr.args.length !== sig.params.length) {
+    if (sig.builtin === "slice") {
+      if (expr.args.length !== 2 && expr.args.length !== 3) {
+        err(`Built-in 'slice' expects 2 argument(s) (string, start) or 3 (string, start, end), got ${expr.args.length}`, expr.line, expr.column, "KRY3007");
+      }
+    } else if (expr.args.length !== sig.params.length) {
       err(`Function '${expr.callee}' expects ${sig.params.length} argument(s), got ${expr.args.length}`, expr.line, expr.column, "KRY3007");
     }
     if (sig.builtin) return { type: this.inferBuiltin(sig.builtin, expr), borrows: [] };
@@ -1204,6 +1232,14 @@ class Checker {
         if (isArrayType(argTypes[0])) return "i64";
         if (!isStringLike(argTypes[0])) mismatch("a string argument (byte length) or an array (fixed length)");
         return "i64";
+      case "chars":
+        if (!isStringLike(argTypes[0])) mismatch("a string argument (code-point count)");
+        return "i64";
+      case "slice":
+        if (!isStringLike(argTypes[0]) || argTypes[1] !== "i64" || (argTypes.length === 3 && argTypes[2] !== "i64")) {
+          mismatch("slice(string, start[, end]) with i64 indices");
+        }
+        return "string";
       case "sha256":
         if (!isStringLike(argTypes[0])) mismatch("a string argument");
         return "string";

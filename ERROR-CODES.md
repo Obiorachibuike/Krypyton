@@ -16,7 +16,8 @@ The CLI never prints a raw stack trace for these.
 |---|---|
 | KRY1001 | Unexpected character (a lone `|` gets a hint suggesting `||`) |
 | KRY1002 | Unterminated string literal |
-| KRY1003 | Unsupported escape sequence in a string |
+| KRY1003 | Unsupported escape sequence in a string (supported: `\\n \\t \\r \\0 \\" \\\\`) |
+| KRY1004 | Source file is not valid UTF-8 (strict decode; no replacement characters are substituted) |
 
 ## Parser / CLI usage (2000s)
 
@@ -82,7 +83,7 @@ See OWNERSHIP-AND-BORROWING.md for the full rule set.
 | KRY4010 | Dangling reference: returning a reference to a local value |
 | KRY4011 | Moving a field out of a struct value, out of a borrowed value, out of a dereference, or moving a non-Copy element out of an array |
 | KRY4012 | Struct field has a reference type (not supported in v0.3) |
-| KRY4013 | Invalid assignment/borrow target (including borrowing a reference variable itself; use `&*r`) |
+| KRY4013 | Invalid assignment/borrow target (including borrowing a reference variable itself; use `&*r`; string elements are immutable — `s[i] = ...` is rejected) |
 | KRY4014 | Passing a reference to a spawned task (borrowed data may not cross threads) |
 
 ## Runtime — interpreter (5000s)
@@ -95,6 +96,7 @@ See OWNERSHIP-AND-BORROWING.md for the full rule set.
 | KRY5004 | Cast of a non-finite `f64` to `i64` |
 | KRY5005 | Interpreter deadlock: all tasks blocked on channel receive/join with no possible progress (native builds would block instead) |
 | KRY5006 | Array index out of bounds at run time (negative or ≥ length); native builds abort instead |
+| KRY5007 | String code-point index/slice out of bounds at run time; native builds abort instead |
 
 ## Backends / toolchain (9000s)
 

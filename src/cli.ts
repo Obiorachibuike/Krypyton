@@ -7,7 +7,7 @@ import { emitCraneliftPlan } from "./craneliftPlan";
 import { formatProgram } from "./formatter";
 import { VERSION } from "./index";
 import { interpret, runTests } from "./interpreter";
-import { loadProgramFromFile } from "./loader";
+import { loadProgramFromFile, readSourceText } from "./loader";
 import { runLsp } from "./lsp";
 import { tokenize } from "./lexer";
 import { emitLLVM } from "./llvm";
@@ -111,8 +111,9 @@ function loadProgram(file: string, check: boolean, runtime: RuntimeProfile = "st
 function loadRawProgram(file: string) {
   let source: string;
   try {
-    source = readFileSync(file, "utf8");
-  } catch {
+    source = readSourceText(file);
+  } catch (e) {
+    if (e instanceof KryptonError) throw e;
     throw new KryptonError(`Cannot read source file '${file}'`, 1, 1, "KRY2002");
   }
   return new Parser(tokenize(source)).parse();

@@ -1,7 +1,8 @@
 # Implementation status
 
-Last verified: 2026-12-31, on `main` at `b87b6e4` (merge of PR #2:
-v0.3.0 plus the v0.4.0 fixed-size-array milestone).
+Last verified: 2026-12-31, on the v0.5.1 branch (string runtime and
+memory-safety foundation; builds on `main` at `9394672`, which merged
+the ecosystem blueprint and embedded-target design docs, PR #3).
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
 **Clang, Rust, and Go were not installed** in that environment (see
@@ -164,7 +165,7 @@ zip and the repo could not be built or tested as checked out.
   `bigint` diverged on overflow); the `\0` string escape and raw
   embedded NULs are rejected (KRY1003) instead of silently
   truncating in NUL-terminated native code — full length-aware
-  strings remain planned. The audit's definite-return concern was
+  strings remained planned then and landed in v0.5.1. The audit's definite-return concern was
   checked and **not** reproduced (the analysis already requires
   both `if`/`else` branches and every `match` arm to return);
   path-sensitivity is now locked in by tests (while-only returns,
@@ -190,7 +191,33 @@ zip and the repo could not be built or tested as checked out.
   trailing call after the loop was accepted).
 - **Not yet in v0.4** (queued after arrays): generics, user error
   handling (`Result`-style), length-aware strings, typed-IR (KIR)
-  refactor. Nothing below claims them.
+  refactor. Nothing below claims them. (Length-aware strings landed
+  in v0.5.1, below.)
+
+## What v0.5.1 implements (string runtime and memory safety foundation)
+
+- **One consistent, length-aware string model in every engine**:
+  strings are UTF-8 byte sequences carried with an explicit byte
+  length (interpreter string values; C `kr_string { ptr, len }`;
+  LLVM `%kr_string { ptr, i64 }`). Embedded NUL bytes (`\0` or raw)
+  are ordinary data: printing (`fwrite` with length), equality
+  (length + `memcmp`), and `sha256` all operate on the full byte
+  sequence. No engine treats a string as a NUL-terminated C string.
+- **Operations**: `+`/`+=` concatenation (operands borrowed, fresh
+  result buffer), `len` = byte length, `chars` = code-point count,
+  `s[i]` and `slice(s, a[, b])` by code point. Out-of-range string
+  indexing/slicing is KRY5007 in the interpreter and aborts natively;
+  string elements are immutable places (KRY4013 on write/borrow).
+  Source files with invalid UTF-8 are rejected with KRY1004.
+- **Memory**: concatenation results are runtime allocations that are
+  **not freed yet** (documented limitation; deterministic drop/free
+  is a later milestone). The move/borrow checker guarantees no
+  use-after-move, double-move, or dangling borrow through the new
+  operations; the C run under AddressSanitizer/UBSan is clean
+  (leak reporting disabled for the known unfreed buffers).
+- **Verified**: `tests/strings.test.cjs` (21 passing, 1 LLVM-native
+  skip locally when Clang is absent) plus the full suite at 196
+  passed / 0 failed / 2 skipped (LLVM-native tests; see below).
 
 ## Test results (actually executed, 2026-12-31)
 
@@ -213,6 +240,12 @@ zip and the repo could not be built or tested as checked out.
   rejection).
 - v0.4 (arrays so far): `npm test` → **175 passed, 1 skipped, 0
   failed** (176 total), the skip again being local Clang absence.
+- v0.5.1 (strings): `npm test` → **196 passed, 0 failed, 2 skipped**
+  (198 total). The 2 skips are the Clang/LLVM-native tests (no Clang
+  in the sandbox; LLVM string code is verified by IR assertions here
+  and executed natively in CI). The suite includes
+  `tests/strings.test.cjs` (21 passed, 1 skipped) and an
+  ASAN/UBSan-clean native string run.
   New suite: `tests/arrays.test.cjs` (21 tests) covering
   all-engine conformance (interpreter = C locally; the LLVM native
   cases execute in CI where Clang is installed — run

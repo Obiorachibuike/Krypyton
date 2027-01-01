@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.1 — 2026-12-31
+
+String runtime and memory-safety foundation. Additive over 0.4.0 —
+existing programs keep their behaviour; two previously rejected
+forms (`\0`/raw NUL in literals) become legal, and two former
+obsolete test assertions were updated to the new model.
+
+- **Length-aware strings in every engine**: strings are UTF-8 byte
+  sequences with an explicit length (C `kr_string { ptr, len }`,
+  LLVM `%kr_string { ptr, i64 }`), never NUL-terminated C strings.
+  Embedded NULs (`\0` escape or raw byte) are preserved by printing
+  (length-based `fwrite`), equality (length + `memcmp`), and
+  `sha256` (hashes exactly the byte length).
+- **New string operations**: concatenation `s + t` and `s += t`
+  (operands borrowed), code-point indexing `s[i]`, `slice(s, a[, b])`,
+  and `chars(s)` (code-point count). `len(s)` remains the byte
+  length. Out-of-range indices/bounds: KRY5007 in the interpreter,
+  abort natively. String elements are immutable (writing `s[i]` is
+  KRY4013).
+- **Strict source decoding**: files that are not valid UTF-8 are
+  rejected with KRY1004 instead of being read lossily.
+- **Memory**: concatenation allocates a fresh buffer; buffers are
+  not freed yet (documented limitation — deterministic drop/free is
+  a later milestone). Move/borrow checking covers the new
+  operations; the ASAN/UBSan string run is clean.
+- Tests: `tests/strings.test.cjs` (21 passing, 1 LLVM-native skip
+  locally) and the full suite at 196 passed / 0 failed / 2 skipped.
+
 ## 0.4.0 — 2026-12-31
 
 The complete-language milestone's first shipped piece: fixed-size

@@ -1,7 +1,7 @@
 # Krypton
 
 A statically typed, compiled, general-purpose programming language in
-early development (currently **v0.4.0**), aimed at systems programming,
+early development (currently **v0.5.1**), aimed at systems programming,
 backend services, blockchain engineering, and defensive security
 tooling. The TypeScript front end compiles Krypton programs to native
 executables through LLVM IR (Clang) or generated C11 (any C compiler);
@@ -109,13 +109,16 @@ still passes. New code should use the `.kr` extension and the
 its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
 `import`, `spawn`, `chan<T>`) is available on top of it. v0.4 adds
 fixed-size arrays (`[T; N]`, literals, checked indexing) on top of
-that, again additively.
+that, again additively. v0.5.1 makes strings a proper length-aware
+UTF-8 runtime type in every engine — concatenation (`+`/`+=`),
+code-point indexing/slicing, `chars`, and embedded NUL bytes — still
+additively.
 
 ## Documentation
 
 - [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md) — vision, architecture, and ecosystem roadmap (start here)
 - [EMBEDDED.md](EMBEDDED.md) — embedded/bare-metal target design: execution profiles, architectures, staged milestones
-- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
+- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.5.1)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·
   [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md)

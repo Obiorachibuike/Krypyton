@@ -17,23 +17,25 @@ channels (§9).
 ## 2. Lexical rules
 
 - Source files are UTF-8; extensions `.kr` (canonical), `.krypt`
-  (accepted), and `.cbs` (legacy) are all read.
+  (accepted), and `.cbs` (legacy) are all read. Source bytes that
+  are not valid UTF-8 are rejected (KRY1004) instead of being
+  silently replaced.
 - Identifiers: ASCII letter or `_`, followed by letters/digits/`_`.
 - Comments: `#...` or `//...` to end of line.
 - Numbers: decimal integers and floats, with optional exponent
   (`1.5`, `1e3`, `2.5e-2`). Integer literals are arbitrary precision
   in the lexer, but native `i64` execution wraps modulo 2^64; the
   interpreter's `bigint` values do not wrap (see §10).
-- Strings: double-quoted; escapes `\\n \\t \\r \\\" \\\\`. Embedded
-  NUL characters are not supported yet: the `\\0` escape and raw NUL
-  bytes in literals are rejected (KRY1003) rather than silently
-  truncating in native code. Length-aware strings are planned.
+- Strings: double-quoted; escapes `\\n \\t \\r \\0 \\" \\\\`. Strings
+  are length-aware UTF-8 values (v0.5.1): embedded NUL bytes — written
+  `\\0` or as a raw byte in the literal — are ordinary data and are
+  preserved in every engine; they never truncate.
 - Keywords: `let const say true false fn if else while return mut
   struct enum import match spawn`. `mut` is used in `&mut` borrowing
   syntax. `spawn` may not be used as an identifier.
 - Semicolons are optional statement terminators.
 
-## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4)
+## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4, ‡ = added in v0.5.1)
 
 ```ebnf
 program       = { declaration | statement } EOF ;
@@ -84,6 +86,10 @@ Functions, structs, and enums exist only at the top level. The name
 `main` is reserved for the synthesized program entry point and
 cannot be declared as a function; `task` is reserved as a type name
 for spawned-task handles (KRY3017).
+
+- `+` and `+=` on strings, `s[i]` string indexing, and the built-ins
+  `chars`/`slice` are v0.5.1 additions (‡); they reuse the postfix
+  index and call syntax above and add no new tokens.
 
 ## 4. Types
 
@@ -226,9 +232,21 @@ name collisions are ordinary duplicate-declaration errors.
   implicit conversion; use the casts `i64(x)` (truncates toward zero)
   and `f64(x)`.
 - `&&`/`||` short-circuit in all backends. Equality on strings
-  compares contents. `+` on strings is not supported (KRY3002)
-  because owned-string concatenation semantics are not yet
-  implemented.
+  compares byte contents (including any embedded NUL bytes).
+- **Strings (v0.5.1)** are length-aware UTF-8 byte sequences with an
+  explicit length in every engine — never bare NUL-terminated C
+  strings — so embedded NULs survive printing, hashing, comparison,
+  and concatenation. `len(s)` is the **byte** length; `chars(s)`
+  counts Unicode code points. `s[i]` and `slice(s, a, b)` operate on
+  **code points** (not grapheme clusters): `slice(s, a)` is
+  `slice(s, a, chars(s))`, and an empty range yields `""`. `+`
+  concatenates two strings and `+=` appends in place; operands are
+  borrowed, and the result owns a fresh buffer. Reading `s[i]`
+  yields the one-code-point string. An out-of-range code-point index
+  or slice bound is KRY5007 in the interpreter and aborts the
+  program in native builds. Strings are immutable places: writing
+  `s[i] = ...` (or borrowing a single element) is rejected
+  (KRY4013). `sha256(s)` hashes exactly the `len(s)` bytes.
 - Array indexing is bounds-checked in every engine: an index `< 0`
   or `>= N` throws **KRY5006** in the interpreter and aborts the
   program in native builds (the C backend prints `Krypton runtime
@@ -249,25 +267,29 @@ name collisions are ordinary duplicate-declaration errors.
   digits) and JavaScript's shortest-round-trip formatting in the
   interpreter, so very precise float printing can differ between the
   interpreter and native builds.
-- Strings in compiled programs reference literals or runtime-allocated
-  buffers (SHA-256 results). v0.3 has no deterministic drop/free:
-  moved-from variables simply become unusable at compile time, and
-  runtime allocations (strings, channels, spawn argument packs) are
-  not freed (see OWNERSHIP doc).
+- Strings in compiled programs are `(pointer, byte-length)` pairs
+  referencing literals or runtime-allocated buffers (concatenation
+  and SHA-256 results). Ownership is move-based as before; `+`/`+=`
+  borrow their operands and allocate a fresh result buffer.
+  v0.5.1 has no deterministic drop/free yet: moved-from variables
+  simply become unusable at compile time, and runtime allocations
+  (concatenation buffers, channels, spawn argument packs) are not
+  freed — a documented limitation that later releases remove
+  (see OWNERSHIP doc).
 
 ## 11. Built-in functions
 
-`len`, `sha256`, `abs`, `min`, `max`, the casts `i64`/`f64`, and the
-concurrency built-ins `send`, `recv`, `join`, `dup` (plus the `spawn`
-expression and `chan<T>()` creation syntax). User code cannot
-redefine built-ins (KRY3017). See STANDARD-LIBRARY.md. `sha256` and
-all concurrency built-ins require the standard runtime profile
-(KRY3101 under `--runtime minimal`).
+`len`, `chars`, `slice`, `sha256`, `abs`, `min`, `max`, the casts
+`i64`/`f64`, and the concurrency built-ins `send`, `recv`, `join`,
+`dup` (plus the `spawn` expression and `chan<T>()` creation syntax).
+User code cannot redefine built-ins (KRY3017). See
+STANDARD-LIBRARY.md. `sha256` and all concurrency built-ins require
+the standard runtime profile (KRY3101 under `--runtime minimal`).
 
-## 12. Planned (not in v0.4)
+## 12. Planned (not in v0.5.1)
 
 Generics, closures, dynamic collections (vectors/maps/sets beyond
-fixed-size arrays), string concatenation, reference-typed struct
-fields, string/other channel element types, error types (`Result`),
-iterators, FFI `unsafe` blocks, drop/free semantics, WebAssembly
-and smart-contract targets. Ordering and details: ROADMAP.md.
+fixed-size arrays), reference-typed struct fields, string/other
+channel element types, error types (`Result`), iterators, FFI
+`unsafe` blocks, drop/free semantics, WebAssembly and smart-contract
+targets. Ordering and details: ROADMAP.md.

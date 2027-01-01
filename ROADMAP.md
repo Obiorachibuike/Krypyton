@@ -39,10 +39,13 @@ target design (profiles, architectures, staged milestones), see
    scaffold (KRY9001). Blocked on a Rust toolchain environment.
 8. **Runtime/standard library** — 🔶 built-ins + SHA-256, real
    minimal/standard profiles, channels, fixed-size arrays (v0.4).
-   Next: dynamic collections (vectors/maps), byte buffers,
+   v0.5.1: length-aware strings in all engines (byte length,
+   code-point `chars`/`slice`/`s[i]`, `+`/`+=` concatenation,
+   embedded NULs, strict UTF-8 source reading). Next: dynamic
+   collections (vectors/maps), byte buffers,
    io/fs/path/process/time modules behind a documented runtime ABI;
-   length-aware strings; embedded profile (freestanding emission
-   groundwork, EMBEDDED.md stages E1–E2, then HAL/RTOS).
+   embedded profile (freestanding emission groundwork, EMBEDDED.md
+   stages E1–E2, then HAL/RTOS).
 9. **Package manager/tooling** — 🔶 v0.3: manifest + lockfile +
    local-path `add`/`remove`/`update`/`audit`. Next: reproducible
    builds; registries/publishing last.

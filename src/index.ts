@@ -3,13 +3,13 @@ import { tokenize } from "./lexer";
 import { Parser } from "./parser";
 import { checkProgram } from "./semantic";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.1";
 
 export { tokenize } from "./lexer";
 export { Parser } from "./parser";
 export { checkProgram, checkProgramDetailed, BUILTIN_NAMES } from "./semantic";
 export type { CheckResult, CheckOptions } from "./semantic";
-export { loadProgramFromFile } from "./loader";
+export { loadProgramFromFile, readSourceText } from "./loader";
 export { emitCraneliftPlan } from "./craneliftPlan";
 export { interpret, runTests } from "./interpreter";
 export { emitLLVM } from "./llvm";

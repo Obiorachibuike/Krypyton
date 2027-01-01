@@ -12,8 +12,10 @@ and references with the package manager.
 
 | Built-in | Signature | Semantics | Notes |
 |---|---|---|---|
-| `say` | statement | print value + newline | keyword, not a function. Strings are printed with a `%s` format in native code, never as the format string. |
-| `len` | `len(string) -> i64`, `len([T; N]) -> i64` | string byte length (UTF-8 bytes, matching C `strlen`); for arrays the fixed length `N` (compile-time constant) | borrows its argument (arrays through references too) |
+| `say` | statement | print value + newline | keyword, not a function. Strings are written with their explicit byte length (never as a format string, never truncated at NUL bytes). |
+| `len` | `len(string) -> i64`, `len([T; N]) -> i64` | string **byte** length (UTF-8 bytes); for arrays the fixed length `N` (compile-time constant) | borrows its argument (arrays through references too) |
+| `chars` | `chars(string) -> i64` | number of Unicode **code points** | borrows its argument; unlike `len`, multi-byte code points count once |
+| `slice` | `slice(string, i64) -> string`, `slice(string, i64, i64) -> string` | code-point substring `[a, b)`; the two-argument form runs to the end; an empty range yields `""` | borrows its argument; out-of-range bounds are KRY5007 in the interpreter and abort natively |
 | `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; **standard profile only** (KRY3101 in minimal); result is a runtime allocation that is not freed (documented leak per call) |
 | `abs` | `abs(i64)->i64`, `abs(f64)->f64` | absolute value | `abs` of the most-negative i64 wraps natively |
 | `min`, `max` | two args of the same numeric type | smaller/larger argument; arguments evaluated once | same-type requirement is enforced (KRY3004) |
@@ -61,7 +63,7 @@ accepts; it only restricts which features are available.
 | Module area | Status |
 |---|---|
 | collections (arrays, maps, sets) | planned; needs heap types + drop semantics first |
-| string operations beyond `len`/equality (concat, slicing, search) | planned; needs owned-string allocation rules |
+| string operations (concat `+`/`+=`, `s[i]`, `slice`, `chars`) | implemented in v0.5.1; search/replace/split still planned |
 | math beyond `abs`/`min`/`max` | planned |
 | io / fs / path / process / time | planned; blocked on the runtime ABI design |
 | network, TLS | planned (see CYBERSECURITY.md for the intended approach) |

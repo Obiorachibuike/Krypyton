@@ -1,0 +1,17 @@
+# Length-aware strings: byte length, code-point indexing/slicing,
+# concatenation, and embedded NUL bytes (v0.5.1). len() counts UTF-8
+# bytes; s[i] and slice() count Unicode code points.
+
+let greeting: string = "héllo";
+say len(greeting);
+say chars(greeting);
+say greeting[1];
+say slice(greeting, 1, 3);
+
+let withNul: string = "a\0b";
+say len(withNul);
+say withNul == "a\0b";
+say withNul == "a";
+
+say "foo" + greeting + "!";
+say len("foo" + greeting + "!");

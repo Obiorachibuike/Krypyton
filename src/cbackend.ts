@@ -29,7 +29,7 @@ function pointeeBase(t: ResolvedType): string {
   switch (t) {
     case "i64": return "long long";
     case "f64": return "double";
-    case "string": return "const char *";
+    case "string": return "kr_string";
     case "bool": return "bool";
     default:
       if (t.startsWith("struct:")) return `kr_struct_${t.slice(7)}`;
@@ -161,6 +161,67 @@ function chanImplLines(elem: string): string[] {
     `  return v;`,
     `}`,
     ``,
+  ];
+}
+
+/**
+ * Inline length-aware string runtime (v0.5.1). Strings are
+ * (pointer, byte-length) pairs — never NUL-terminated C strings — so
+ * embedded NUL bytes survive every operation. Concatenation buffers
+ * are malloc'ed and not freed yet (documented limitation;
+ * deterministic drop/free is a later milestone); indexing/slicing
+ * return zero-copy views into the source buffer, which is safe
+ * under the current no-free regime because strings are immutable.
+ * Out-of-range code-point indices abort with a diagnostic.
+ */
+function stringRuntimeLines(): string[] {
+  return [
+    "static inline size_t kr_utf8_consumed(const char *p, size_t remaining) {",
+    "  unsigned char c = (unsigned char)p[0];",
+    "  size_t n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;",
+    "  return n <= remaining ? n : remaining;",
+    "}",
+    "static inline kr_string kr_str_concat(kr_string a, kr_string b) {",
+    "  kr_string r;",
+    "  char *buf = (char *)malloc(a.len + b.len + 1);",
+    "  if (!buf) { fprintf(stderr, \"Krypton runtime error: out of memory\\n\"); abort(); }",
+    "  memcpy(buf, a.ptr, a.len);",
+    "  memcpy(buf + a.len, b.ptr, b.len);",
+    "  buf[a.len + b.len] = '\\0';",
+    "  r.ptr = buf; r.len = a.len + b.len;",
+    "  return r;",
+    "}",
+    "static inline int kr_str_eq(kr_string a, kr_string b) {",
+    "  return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);",
+    "}",
+    "static inline long long kr_str_chars(kr_string s) {",
+    "  long long count = 0; size_t off = 0;",
+    "  while (off < s.len) { off += kr_utf8_consumed(s.ptr + off, s.len - off); count++; }",
+    "  return count;",
+    "}",
+    "static inline kr_string kr_str_at(kr_string s, long long idx) {",
+    "  long long cur = 0; size_t off = 0;",
+    "  while (off < s.len) {",
+    "    size_t n = kr_utf8_consumed(s.ptr + off, s.len - off);",
+    "    if (cur == idx) { kr_string r; r.ptr = s.ptr + off; r.len = n; return r; }",
+    "    off += n; cur++;",
+    "  }",
+    "  fprintf(stderr, \"Krypton runtime error: string index out of bounds\\n\");",
+    "  abort();",
+    "}",
+    "static inline kr_string kr_str_slice(kr_string s, long long start, long long end) {",
+    "  long long total = kr_str_chars(s);",
+    "  if (start < 0 || end < start || end > total) {",
+    "    fprintf(stderr, \"Krypton runtime error: string slice out of bounds\\n\");",
+    "    abort();",
+    "  }",
+    "  size_t offA = 0, offB = 0; long long cur = 0;",
+    "  while (offA < s.len && cur < start) { offA += kr_utf8_consumed(s.ptr + offA, s.len - offA); cur++; }",
+    "  offB = offA; cur = start;",
+    "  while (offB < s.len && cur < end) { offB += kr_utf8_consumed(s.ptr + offB, s.len - offB); cur++; }",
+    "  { kr_string r; r.ptr = s.ptr + offA; r.len = offB - offA; return r; }",
+    "}",
+    "",
   ];
 }
 
@@ -338,7 +399,7 @@ class CModule {
         return expr.isFloat
           ? { code: expr.raw, type: "f64" }
           : { code: expr.raw.endsWith("LL") ? expr.raw : `${expr.raw}LL`, type: "i64" };
-      case "string": return { code: cStringLiteral(expr.value), type: "string" };
+      case "string": return { code: `(kr_string){ ${cStringLiteral(expr.value)}, ${new TextEncoder().encode(expr.value).length} }`, type: "string" };
       case "bool": return { code: expr.value ? "true" : "false", type: "bool" };
       case "variable": {
         const slot = b.lookup(expr.name);
@@ -346,10 +407,13 @@ class CModule {
       }
       case "field": return this.genField(b, expr);
       case "index": {
-        if (this.isPlaceExpr(expr)) return this.genPlace(b, expr);
         const obj = this.genExpr(b, expr.object);
         const idx = this.convert(this.genExpr(b, expr.index), "i64");
-        const arrT = underlyingType(obj.type);
+        const under = underlyingType(obj.type);
+        if (under === "string") {
+          return { code: `kr_str_at(${this.stringOperand(obj)}, ${idx.code})`, type: "string" };
+        }
+        const arrT = under;
         this.noteArrayType(arrT);
         const base = refInfo(obj.type) ? `(${obj.code})->v` : `(${obj.code}).v`;
         return {
@@ -417,8 +481,9 @@ class CModule {
       return { code: `((${l.code}) ${op} (${r.code}))`, type: "bool" };
     }
     if (op === "==" || op === "!=") {
-      if (l.type === "string") {
-        return { code: `(strcmp(${l.code}, ${r.code}) ${op === "==" ? "==" : "!="} 0)`, type: "bool" };
+      if (underlyingType(l.type) === "string" && underlyingType(r.type) === "string") {
+        const eq = `kr_str_eq(${this.stringOperand(l)}, ${this.stringOperand(r)})`;
+        return { code: op === "==" ? eq : `!(${eq})`, type: "bool" };
       }
       if (l.type === "bool" && r.type === "bool") {
         return { code: `((${l.code}) ${op} (${r.code}))`, type: "bool" };
@@ -430,14 +495,22 @@ class CModule {
       const a = this.convert(l, target), c = this.convert(r, target);
       return { code: `((${a.code}) ${op} (${c.code}))`, type: "bool" };
     }
+    if (op === "+" && underlyingType(l.type) === "string" && underlyingType(r.type) === "string") {
+      return { code: `kr_str_concat(${this.stringOperand(l)}, ${this.stringOperand(r)})`, type: "string" };
+    }
     const target: ResolvedType = l.type === "f64" || r.type === "f64" ? "f64" : "i64";
     const a = this.convert(l, target), c = this.convert(r, target);
     const type: ResolvedType = op === "<" || op === "<=" || op === ">" || op === ">=" ? "bool" : target;
     return { code: `((${a.code}) ${op} (${c.code}))`, type };
   }
 
+  /** C code for a string operand, dereferencing through a reference if needed. */
+  private stringOperand(op: Operand): string {
+    return refInfo(op.type) ? `(*(${op.code}))` : op.code;
+  }
+
   private stringArg(args: Operand[]): Operand {
-    return args[0].type === "string" ? args[0] : { code: `(*(${args[0].code}))`, type: "string" };
+    return { code: this.stringOperand(args[0]), type: "string" };
   }
 
   /**
@@ -482,7 +555,18 @@ class CModule {
         if (isArrayType(args[0].type)) {
           return { code: `${arrayLenOf(underlyingType(args[0].type))}LL`, type: "i64" };
         }
-        return { code: `(long long)strlen(${this.stringArg(args).code})`, type: "i64" };
+        return { code: `(long long)${this.stringArg(args).code}.len`, type: "i64" };
+      }
+      case "chars":
+        return { code: `kr_str_chars(${this.stringArg(args).code})`, type: "i64" };
+      case "slice": {
+        if (args.length === 3) {
+          return { code: `kr_str_slice(${this.stringArg(args).code}, ${args[1].code}, ${args[2].code})`, type: "string" };
+        }
+        // Materialise once: the end index needs the same evaluation.
+        const tmp = b.freshVar("slice_src");
+        b.emit(`  kr_string ${tmp} = ${this.stringArg(args).code};`);
+        return { code: `kr_str_slice(${tmp}, ${args[1].code}, kr_str_chars(${tmp}))`, type: "string" };
       }
       case "sha256": return { code: `kr_sha256_hex(${this.stringArg(args).code})`, type: "string" };
       case "abs":
@@ -533,7 +617,14 @@ class CModule {
       }
       case "say": {
         const v = this.genExpr(b, stmt.value);
-        if (v.type === "string") b.emit(`  printf("%s\\n", ${v.code});`);
+        if (underlyingType(v.type) === "string") {
+          // Materialise once, then write the exact byte length
+          // (embedded NULs are data, never terminators).
+          const tmp = b.freshVar("say_str");
+          b.emit(`  kr_string ${tmp} = ${this.stringOperand(v)};`);
+          b.emit(`  fwrite(${tmp}.ptr, 1, ${tmp}.len, stdout);`);
+          b.emit(`  putchar('\\n');`);
+        }
         else if (v.type === "f64") b.emit(`  printf("%g\\n", ${v.code});`);
         else if (v.type === "bool") b.emit(`  printf("%s\\n", (${v.code}) ? "true" : "false");`);
         else if (v.type.startsWith("enum:")) b.emit(`  printf("%s\\n", kr_enum_name_${v.type.slice(5)}(${v.code}));`);
@@ -547,11 +638,15 @@ class CModule {
           b.emit(`  ${place.code} = ${this.convert(v, place.type).code};`);
         } else {
           const rhs = this.genExpr(b, stmt.value);
-          const op = stmt.operator.slice(0, -1);
-          const target: ResolvedType = place.type === "f64" || rhs.type === "f64" ? "f64" : "i64";
-          const current: Operand = { code: place.code, type: place.type };
-          const a = this.convert(current, target), c = this.convert(rhs, target);
-          b.emit(`  ${place.code} = ((${a.code}) ${op} (${c.code}));`);
+          if (stmt.operator === "+=" && underlyingType(place.type) === "string" && underlyingType(rhs.type) === "string") {
+            b.emit(`  ${place.code} = kr_str_concat(${this.stringOperand(place)}, ${this.stringOperand(rhs)});`);
+          } else {
+            const op = stmt.operator.slice(0, -1);
+            const target: ResolvedType = place.type === "f64" || rhs.type === "f64" ? "f64" : "i64";
+            const current: Operand = { code: place.code, type: place.type };
+            const a = this.convert(current, target), c = this.convert(rhs, target);
+            b.emit(`  ${place.code} = ((${a.code}) ${op} (${c.code}));`);
+          }
         }
         return;
       }
@@ -700,13 +795,13 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
   const header = [
     ...(profile === "standard"
       ? [
-          "/* Krypton v0.4 generated C11. sha256 is declared here and implemented",
+          "/* Krypton v0.5.1 generated C11. sha256 is declared here and implemented",
           "   in runtime/krypton_runtime.c (linked by the build command in the",
-          "   standard profile). min/max/abs helpers are emitted inline below. */",
+          "   standard profile). String and min/max/abs helpers are emitted inline. */",
         ]
       : [
-          "/* Krypton v0.4 generated C11 (minimal runtime profile: no runtime objects",
-          "   are linked; min/max/abs helpers are emitted inline below). */",
+          "/* Krypton v0.5.1 generated C11 (minimal runtime profile: no runtime objects",
+          "   are linked; string and min/max/abs helpers are emitted inline). */",
         ]),
     "#include <stdio.h>",
     "#include <stdlib.h>",
@@ -714,7 +809,8 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
     "#include <stdbool.h>",
     "#include <math.h>",
     ...(gen.chanElems.size > 0 || gen.usesTask || gen.usesJoin ? ["#include <pthread.h>"] : []),
-    ...(profile === "standard" ? ["char *kr_sha256_hex(const char *input);"] : []),
+    "typedef struct { const char *ptr; size_t len; } kr_string;",
+    ...(profile === "standard" ? ["kr_string kr_sha256_hex(kr_string input);"] : []),
     "static inline long long kr_abs_i64(long long x) { return x < 0 ? -x : x; }",
     "static inline long long kr_min_i64(long long a, long long b) { return a < b ? a : b; }",
     "static inline long long kr_max_i64(long long a, long long b) { return a > b ? a : b; }",
@@ -728,6 +824,7 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
     "  return idx;",
     "}",
     "",
+    ...stringRuntimeLines(),
     ...gen.concurrencyTypeDefs(),
     ...gen.typeDefs(),
     ...(gen.structs.size || gen.enums.size || gen.arrayTypes.size || gen.concurrencyTypeDefs().length ? [""] : []),

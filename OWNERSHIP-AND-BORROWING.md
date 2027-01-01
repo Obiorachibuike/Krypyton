@@ -149,13 +149,22 @@ say *s + *m;
   in native builds tasks are OS threads and a deadlocked program
   blocks. Scheduling order is unspecified either way.
 
-## Not yet implemented (explicit limits of v0.4)
+## Not yet implemented (explicit limits of v0.5.1)
 
+- **String ownership (v0.5.1)**: strings are move-only owned values.
+  `a + b` and `a += b` *borrow* both operands and produce a fresh
+  owned buffer; `s[i]`/`slice(...)` likewise borrow `s` and return
+  a new owned string. Moving a string out of a struct/array element
+  follows the usual non-Copy rules (KRY4011). String elements are
+  immutable places: `s[i] = ...` and borrowing a single element are
+  rejected (KRY4013) — build a new string instead.
 - **Deterministic destruction**: native backends do not free string
-  storage, channels, or spawn argument packs. Values point at
-  literals or runtime allocations that are leaked (documented).
-  Moves are compile-time discipline, not run-time memory
-  reclamation; there are no destructors or drop order to observe.
+  storage (including v0.5.1 concatenation buffers), channels, or
+  spawn argument packs. Values point at literals or runtime
+  allocations that are leaked (documented). Moves are compile-time
+  discipline, not run-time memory reclamation; there are no
+  destructors or drop order to observe. Deterministic drop/free is
+  a planned later milestone.
 - **Reference fields** in structs (KRY4012), double references
   (`&&T`), and closures capturing borrows.
 - **Lifetimes beyond borrow regions**: v0.3 has no explicit

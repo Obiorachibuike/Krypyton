@@ -16,8 +16,12 @@ for fixed-size arrays):
 
 - Requires LLVM with opaque pointers (LLVM 15+; the project baseline
   is Clang 17).
-- Strings print via a `"%s\n"` format constant, never as the format;
-  string equality uses `strcmp`; booleans print as `true`/`false`;
+- Strings are `%kr_string = type { ptr, i64 }` (pointer + byte
+  length; v0.5.1). Printing uses `fwrite` with the explicit length —
+  never as a format string, never NUL-truncated; equality is
+  length-compare plus `memcmp`; concatenation/indexing/slicing use
+  emitted `@kr_str_*` helpers with native abort on out-of-range
+  code-point indices. Booleans print as `true`/`false`;
   short-circuit operators use phi nodes.
 - Structs are named LLVM struct types; field places and borrows are
   addressed with `getelementptr`, so `&x`, `*r`, `p.x` and `&mut`

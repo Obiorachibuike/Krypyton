@@ -253,6 +253,27 @@ class Interpreter {
     return Number(idx);
   }
 
+  /** Unicode code points of a string (v0.5.1 string model). */
+  private codePoints(s: string): string[] {
+    return [...s];
+  }
+
+  private stringAt(s: string, idx: bigint, expr: Expr): string {
+    const points = this.codePoints(s);
+    if (idx < 0n || idx >= BigInt(points.length)) {
+      throw new KryptonError(`String index ${idx} out of bounds for string of ${points.length} character(s)`, expr.line, expr.column, "KRY5007");
+    }
+    return points[Number(idx)];
+  }
+
+  private stringSlice(s: string, start: bigint, end: bigint, line: number, column: number): string {
+    const points = this.codePoints(s);
+    if (start < 0n || end < start || end > BigInt(points.length)) {
+      throw new KryptonError(`String slice [${start}, ${end}) out of bounds for string of ${points.length} character(s)`, line, column, "KRY5007");
+    }
+    return points.slice(Number(start), Number(end)).join("");
+  }
+
   private structFieldsOf(tv: TypedValue): Map<string, TypedValue> {
     const target = isReferenceType(tv.type) ? this.deref(tv) : tv;
     const v = target.value;
@@ -383,7 +404,10 @@ class Interpreter {
           const current = yield* this.getPlace(stmt.target);
           const rhs = yield* this.eval(stmt.value);
           const op = stmt.operator[0];
-          const result = this.arithmetic(op as "+" | "-" | "*" | "/" | "%", current, rhs, stmt.line, stmt.column);
+          const rhsValue = this.deref(rhs);
+          const result = op === "+" && current.type === "string" && rhsValue.type === "string"
+            ? { type: "string", value: (current.value as string) + (rhsValue.value as string) }
+            : this.arithmetic(op as "+" | "-" | "*" | "/" | "%", current, rhs, stmt.line, stmt.column);
           yield* this.setPlace(stmt.target, result);
         }
         return;
@@ -476,6 +500,9 @@ class Interpreter {
       case "index": {
         const idx = (yield* this.eval(expr.index)).value as bigint;
         const obj = this.deref(yield* this.eval(expr.object));
+        if (obj.type === "string") {
+          return { type: "string", value: this.stringAt(obj.value as string, idx, expr) };
+        }
         const arr = obj.value as TypedValue[];
         return cloneValue(arr[this.arrayBounds(arr, idx, expr)]);
       }
@@ -556,6 +583,9 @@ class Interpreter {
       const value = op === "<" ? cmp < 0 : op === "<=" ? cmp <= 0 : op === ">" ? cmp > 0 : cmp >= 0;
       return { type: "bool", value };
     }
+    if (op === "+" && this.deref(l).type === "string" && this.deref(r).type === "string") {
+      return { type: "string", value: (this.deref(l).value as string) + (this.deref(r).value as string) };
+    }
     return this.arithmetic(op as "+" | "-" | "*" | "/" | "%", l, r, expr.line, expr.column);
   }
 
@@ -603,6 +633,16 @@ class Interpreter {
       case "sha256": {
         const s = this.deref(args[0]).value as string;
         return { type: "string", value: sha256Hex(s) };
+      }
+      case "chars": {
+        const s = this.deref(args[0]).value as string;
+        return { type: "i64", value: BigInt(this.codePoints(s).length) };
+      }
+      case "slice": {
+        const s = this.deref(args[0]).value as string;
+        const a = args[1].value as bigint;
+        const b = args.length === 3 ? (args[2].value as bigint) : BigInt(this.codePoints(s).length);
+        return { type: "string", value: this.stringSlice(s, a, b, line, column) };
       }
       case "abs":
         return args[0].type === "i64"
