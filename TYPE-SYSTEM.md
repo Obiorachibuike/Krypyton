@@ -10,7 +10,7 @@ implicit conversion except the promotions below.
 |---|---|---|
 | `i64` | signed 64-bit integer (wraps modulo 2^64 on overflow in all engines) | Copy |
 | `f64` | IEEE-754 double | Copy |
-| `string` | owned byte string (UTF-8 source literals; `len` counts bytes) | Move-only |
+| `string` | owned length-aware UTF-8 byte string (`len` counts bytes; `chars` counts code points; embedded NULs preserved) | Move-only |
 | `bool` | `true`/`false` | Copy |
 | `void` | no value (void functions only) | — |
 | `number` | legacy annotation, `let`/`const` only: accepts `i64` or `f64`, variable takes the inferred concrete type | — |
@@ -26,7 +26,9 @@ implicit conversion except the promotions below.
 
 - Literals: integers → `i64`, decimals/exponents → `f64`.
 - Arithmetic (`+ - * /`) on two numerics: `f64` if either side is
-  `f64`, else `i64`. `%` requires both sides `i64`.
+  `f64`, else `i64`. `%` requires both sides `i64`. `+` (and
+  compound `+=`) on two strings concatenates (v0.5.1); other
+  arithmetic on strings is KRY3002.
 - Comparisons yield `bool`; ordering requires numerics, equality
   requires numerics, two strings, or two bools.
 - `&&`/`||` require `bool` operands and short-circuit; `!` requires
@@ -73,7 +75,9 @@ they may execute zero times).
 
 ## Built-in function typing
 
-`len(string) -> i64` (byte length) and `len([T; N]) -> i64` (the
+`len(string) -> i64` (byte length), `chars(string) -> i64` (code-point
+count), `slice(string, i64[, i64]) -> string` (code-point range),
+`len([T; N]) -> i64` (the
 fixed length `N`, also through a reference), `sha256(string) ->
 string` (both string built-ins borrow their argument),
 `abs`/`min`/`max` preserve their numeric argument type(s)
@@ -86,9 +90,12 @@ be redefined (KRY3017) or shadowed by variables/parameters (KRY3003).
 
 ## Error model
 
-There are no user-defined error types in v0.4 yet. Failures are compile
-errors (with codes and locations) or, in the interpreter, runtime
-`KryptonError`s (division by zero KRY5001, recursion limit KRY5002,
-non-finite cast KRY5004, deadlock KRY5005, array index out of bounds
-KRY5006). A `Result`/`Option`-style
-error model is planned with the standard library; see ROADMAP.md.
+User-defined error types are not supported yet, but the built-in
+`Result<T, E>` (Stage 4) is the error-handling vehicle: return
+`err(...)` for failures and `ok(...)` for successes, branch with
+`isOk`/`isErr`, and extract with `unwrapOr` or the `.ok`/`.err`
+fields. Failures otherwise are compile errors (with codes and
+locations) or, in the interpreter, runtime `KryptonError`s
+(division by zero KRY5001, recursion limit KRY5002, non-finite
+cast KRY5004, deadlock KRY5005, array index out of bounds KRY5006,
+refined-range violation KRY5008).

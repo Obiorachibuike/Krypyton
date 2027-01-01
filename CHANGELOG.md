@@ -1,5 +1,103 @@
 # Changelog
 
+## Unreleased — Stage 4: generics, Option/Result, refinements, capabilities
+
+Stages 2–4 of the compiler programme. Additive over 0.5.1: existing
+programs keep their meaning; previously leaked native string
+allocations are now freed deterministically.
+
+- **Generics** (`fn id<T>(x: T) -> T`, `struct Pair<T> { ... }`):
+  type parameters on functions and structs, explicit
+  (`id<i64>(42)`, `Pair<i64> { ... }`) or inferred type arguments.
+  The checker monomorphizes: each concrete instantiation becomes
+  an ordinary synthesized declaration, so the interpreter, KIR,
+  C, and LLVM all execute the same cloned shape.
+- **`Option<T>` / `Result<T, E>`**: built-in generic containers
+  with `some`/`none`/`ok`/`err` constructors (rewritten by the
+  checker to synthesized constructor calls), `isSome`/`isNone`/
+  `isOk`/`isErr` predicates (borrow), and `unwrapOr` (consumes the
+  container and the fallback). `.tag` is `1` for `some`/`ok`, `0`
+  otherwise; payload fields are `.value` (Option) and `.ok`/`.err`
+  (Result).
+- **Refinement-lite**: bounded integer types `i64[lo,hi]` usable in
+  declarations, parameters, returns, and struct fields. Literal
+  violations are compile errors (KRY4016); other conversions are
+  range-checked at run time at conversion points (interpreter
+  KRY5008; native code aborts with the same message). Storage is
+  `i64` everywhere, including KIR.
+- **Capabilities**: `fn f(...) needs { io, hash } { ... }` declares
+  what a function may use. `say` needs `io`, `sha256` needs
+  `hash`, `spawn`/channels need `thread`; enforcement is transitive
+  through calls (KRY6001). Unknown names are KRY6003. The CLI flag
+  `--capabilities io,hash` (empty = none) additionally restricts
+  the granted profile (KRY6002). Functions without a `needs`
+  clause are unchecked (legacy behaviour).
+- Tests: `tests/generics.test.cjs` (27 tests; LLVM-native skipped
+  without Clang). Full suite: 254 tests, 250 pass, 0 fail,
+  4 skipped locally.
+
+- **Typed IR (KIR)**: `lowerToKir` / `verifyKir` / `optimizeKir` /
+  `printKir` in `src/kir.ts` (`KIR_VERSION=1`, slot memory + SSA
+  temporaries, ownership `access` annotations, a block-local
+  verifier, and a release optimiser with constant folding/CSE/DCE).
+  `emitC`/`emitLLVM` are gated on verified KIR (KRY0002);
+  `krypton emit-kir [--opt release]` dumps the IR. Native emitters
+  still generate from the AST — KIR is the verified contract they
+  are being moved onto.
+- **Deterministic destruction**: owning values (strings, and
+  structs/arrays transitively containing them) are destroyed exactly
+  once — at scope exit, on overwrite, on transfer to a
+  callee/caller/container, and by an explicit `drop(x)` built-in.
+  Strings carry an `owned` flag in both native backends (literals
+  `owned=0`; concatenation/index/slice/SHA-256 results `owned=1`);
+  `s[i]`/`slice` now allocate copies instead of views so a source
+  dropped afterwards cannot dangle. Destroying a Copy value, a
+  reference, or `void` with `drop()` is KRY4015; use-after-drop/move
+  remains KRY4001.
+- **Static branch semantics**: consumption is flow-sensitive.
+  A value consumed on some but not all falling-through paths is
+  destroyed on the consuming paths and leaks on the others (no
+  runtime drop flags yet) — consume on every path (or return it)
+  for guaranteed destruction. All engines implement the same merge:
+  a variable owns its value afterwards only if it does so on every
+  falling-through path.
+- **Observability**: `interpretWithStats()` reports the number of
+  heap values destroyed (`tests/destruction.test.cjs`); the KIR
+  verifier enforces exactly-once drops statically. Transient
+  subexpression temporaries (e.g. `slice(...)` nested inside
+  `len(...)`) are not yet destroyed in native code — a documented
+  remaining limitation; statement-level temporaries are.
+- **Known remaining leaks**: channels and spawn argument packs are
+  still never freed natively.
+
+## 0.5.1 — 2026-12-31
+
+String runtime and memory-safety foundation. Additive over 0.4.0 —
+existing programs keep their behaviour; two previously rejected
+forms (`\0`/raw NUL in literals) become legal, and two former
+obsolete test assertions were updated to the new model.
+
+- **Length-aware strings in every engine**: strings are UTF-8 byte
+  sequences with an explicit length (C `kr_string { ptr, len }`,
+  LLVM `%kr_string { ptr, i64 }`), never NUL-terminated C strings.
+  Embedded NULs (`\0` escape or raw byte) are preserved by printing
+  (length-based `fwrite`), equality (length + `memcmp`), and
+  `sha256` (hashes exactly the byte length).
+- **New string operations**: concatenation `s + t` and `s += t`
+  (operands borrowed), code-point indexing `s[i]`, `slice(s, a[, b])`,
+  and `chars(s)` (code-point count). `len(s)` remains the byte
+  length. Out-of-range indices/bounds: KRY5007 in the interpreter,
+  abort natively. String elements are immutable (writing `s[i]` is
+  KRY4013).
+- **Strict source decoding**: files that are not valid UTF-8 are
+  rejected with KRY1004 instead of being read lossily.
+- **Memory**: concatenation allocates a fresh buffer; buffers are
+  not freed yet (documented limitation — deterministic drop/free is
+  a later milestone). Move/borrow checking covers the new
+  operations; the ASAN/UBSan string run is clean.
+- Tests: `tests/strings.test.cjs` (21 passing, 1 LLVM-native skip
+  locally) and the full suite at 196 passed / 0 failed / 2 skipped.
+
 ## 0.4.0 — 2026-12-31
 
 The complete-language milestone's first shipped piece: fixed-size

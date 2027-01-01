@@ -12,9 +12,12 @@ and references with the package manager.
 
 | Built-in | Signature | Semantics | Notes |
 |---|---|---|---|
-| `say` | statement | print value + newline | keyword, not a function. Strings are printed with a `%s` format in native code, never as the format string. |
-| `len` | `len(string) -> i64`, `len([T; N]) -> i64` | string byte length (UTF-8 bytes, matching C `strlen`); for arrays the fixed length `N` (compile-time constant) | borrows its argument (arrays through references too) |
-| `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; **standard profile only** (KRY3101 in minimal); result is a runtime allocation that is not freed (documented leak per call) |
+| `say` | statement | print value + newline | keyword, not a function. Strings are written with their explicit byte length (never as a format string, never truncated at NUL bytes). |
+| `len` | `len(string) -> i64`, `len([T; N]) -> i64` | string **byte** length (UTF-8 bytes); for arrays the fixed length `N` (compile-time constant) | borrows its argument (arrays through references too) |
+| `chars` | `chars(string) -> i64` | number of Unicode **code points** | borrows its argument; unlike `len`, multi-byte code points count once |
+| `slice` | `slice(string, i64) -> string`, `slice(string, i64, i64) -> string` | code-point substring `[a, b)`; the two-argument form runs to the end; an empty range yields `""` | borrows its argument; out-of-range bounds are KRY5007 in the interpreter and abort natively |
+| `sha256` | `sha256(string) -> string` | lowercase hex SHA-256 digest (FIPS 180-4) | borrows its argument; **standard profile only** (KRY3101 in minimal); result is an owned allocation, freed when its owner is destroyed |
+| `drop` | `drop(x) -> void` | destroy an owning value in place and consume the variable/place | argument must own heap storage (string, or struct/array containing one); Copy values, references, and `void` are rejected (KRY4015) |
 | `abs` | `abs(i64)->i64`, `abs(f64)->f64` | absolute value | `abs` of the most-negative i64 wraps natively |
 | `min`, `max` | two args of the same numeric type | smaller/larger argument; arguments evaluated once | same-type requirement is enforced (KRY3004) |
 | `i64(x)`, `f64(x)` | numeric casts | `f64`→`i64` truncates toward zero; `i64`→`f64` converts | interpreter rejects non-finite→`i64` (KRY5004) |
@@ -24,6 +27,12 @@ and references with the package manager.
 | `recv` | `recv(chan<T>) -> T` | dequeue the oldest value, blocking while empty | borrows the channel |
 | `dup` | `dup(chan<T>) -> chan<T>` | another handle to the same channel | borrows its argument; handles are never freed in native code, so this is a pointer copy there |
 | `join` | `join(task) -> void` | wait for a spawned task to finish | consumes the handle (KRY4001 on reuse) |
+| `some` | `some(x) -> Option<T>` | wrap a value as a present option (`tag = 1`, `value = x`) | checker rewrites to a synthesized constructor; payload type inferred from `x` |
+| `none` | `none() -> Option<T>` | absent option (`tag = 0`, dummy payload) | payload type comes from context (annotation/return/parameter); otherwise KRY3004 |
+| `ok` / `err` | `ok(x) -> Result<T, E>`, `err(e) -> Result<T, E>` | success (`tag = 1`, `ok = x`) / failure (`tag = 0`, `err = e`) | the other payload type comes from the expected type |
+| `isSome` / `isNone` | `(Option<T>) -> bool` | test `tag` | borrows the container |
+| `isOk` / `isErr` | `(Result<T, E>) -> bool` | test `tag` | borrows the container |
+| `unwrapOr` | `(Option<T>, T) -> T`, `(Result<T, E>, T) -> T` | payload if present, else the fallback | **consumes both arguments**; the unused side (container remainder/fallback) is destroyed per deterministic destruction |
 
 All concurrency built-ins require the standard runtime profile
 (KRY3101 under `--runtime minimal`). Scheduling/interleaving order
@@ -61,7 +70,7 @@ accepts; it only restricts which features are available.
 | Module area | Status |
 |---|---|
 | collections (arrays, maps, sets) | planned; needs heap types + drop semantics first |
-| string operations beyond `len`/equality (concat, slicing, search) | planned; needs owned-string allocation rules |
+| string operations (concat `+`/`+=`, `s[i]`, `slice`, `chars`) | implemented in v0.5.1; search/replace/split still planned |
 | math beyond `abs`/`min`/`max` | planned |
 | io / fs / path / process / time | planned; blocked on the runtime ABI design |
 | network, TLS | planned (see CYBERSECURITY.md for the intended approach) |

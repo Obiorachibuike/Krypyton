@@ -17,31 +17,35 @@ channels (§9).
 ## 2. Lexical rules
 
 - Source files are UTF-8; extensions `.kr` (canonical), `.krypt`
-  (accepted), and `.cbs` (legacy) are all read.
+  (accepted), and `.cbs` (legacy) are all read. Source bytes that
+  are not valid UTF-8 are rejected (KRY1004) instead of being
+  silently replaced.
 - Identifiers: ASCII letter or `_`, followed by letters/digits/`_`.
 - Comments: `#...` or `//...` to end of line.
 - Numbers: decimal integers and floats, with optional exponent
   (`1.5`, `1e3`, `2.5e-2`). Integer literals are arbitrary precision
   in the lexer, but native `i64` execution wraps modulo 2^64; the
   interpreter's `bigint` values do not wrap (see §10).
-- Strings: double-quoted; escapes `\\n \\t \\r \\\" \\\\`. Embedded
-  NUL characters are not supported yet: the `\\0` escape and raw NUL
-  bytes in literals are rejected (KRY1003) rather than silently
-  truncating in native code. Length-aware strings are planned.
+- Strings: double-quoted; escapes `\\n \\t \\r \\0 \\" \\\\`. Strings
+  are length-aware UTF-8 values (v0.5.1): embedded NUL bytes — written
+  `\\0` or as a raw byte in the literal — are ordinary data and are
+  preserved in every engine; they never truncate.
 - Keywords: `let const say true false fn if else while return mut
   struct enum import match spawn`. `mut` is used in `&mut` borrowing
   syntax. `spawn` may not be used as an identifier.
 - Semicolons are optional statement terminators.
 
-## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4)
+## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4, ‡ = added in v0.5.1, § = added in Stage 4)
 
 ```ebnf
 program       = { declaration | statement } EOF ;
 declaration   = functionDecl | structDecl* | enumDecl* | importDecl* ;
-functionDecl  = "fn" identifier "(" [ param { "," param } ] ")"
-                [ "->" type ] block ;
+functionDecl§ = "fn" identifier [ "<" identifier { "," identifier } ">" ]
+                "(" [ param { "," param } ] ")"
+                [ "->" type ] [ "needs" "{" [ cap { "," cap } ] "}" ] block ;
 param         = identifier ":" type ;
-structDecl*   = "struct" identifier "{" field { "," field } "}" ;
+structDecl*§  = "struct" identifier [ "<" identifier { "," identifier } ">" ]
+                "{" field { "," field } "}" ;
 enumDecl*     = "enum" identifier "{" variant { "," variant } "}" ;
 importDecl*   = "import" string ";" ;
 statement     = declarationStmt | sayStmt | assignment | callStmt
@@ -85,6 +89,10 @@ Functions, structs, and enums exist only at the top level. The name
 cannot be declared as a function; `task` is reserved as a type name
 for spawned-task handles (KRY3017).
 
+- `+` and `+=` on strings, `s[i]` string indexing, and the built-ins
+  `chars`/`slice` are v0.5.1 additions (‡); they reuse the postfix
+  index and call syntax above and add no new tokens.
+
 ## 4. Types
 
 Concrete types are `i64`, `f64`, `string`, `bool`, and `void`, plus:
@@ -96,7 +104,11 @@ Concrete types are `i64`, `f64`, `string`, `bool`, and `void`, plus:
   parameters, and return types;
 - references `&T` (shared) and `&mut T` (mutable/exclusive);
 - channels `chan<T>` where `T` is `i64`, `f64`, or `bool` (KRY3029);
-- `task`, the handle returned by `spawn`.
+- `task`, the handle returned by `spawn`;
+- **generic types** (§4.1): user `struct` templates and the built-in
+  `Option<T>` / `Result<T, E>` containers, instantiated with concrete
+  type arguments (`Pair<i64>`, `Option<string>`);
+- **refined integers** (§4.2): `i64[lo,hi]` bounded integers.
 
 `number` is a legacy annotation accepted only on `let`/`const`
 declarations, where it accepts an `i64` or `f64` initializer and the
@@ -104,6 +116,45 @@ variable then has that concrete type. Using `number` as a parameter
 or return type is an error (KRY3004) asking for `i64` or `f64`.
 See [TYPE-SYSTEM.md](TYPE-SYSTEM.md) for inference, Copy rules, and
 conversion rules.
+
+### 4.1 Generics, Option, Result
+
+Functions and structs may declare type parameters
+(`fn id<T>(x: T) -> T`, `struct Pair<T> { first: T, second: T }`).
+Calls and struct literals may give explicit type arguments
+(`id<i64>(42)`, `Pair<i64> { first: 1, second: 2 }`) or leave them to
+be inferred from the arguments/fields. The checker monomorphizes:
+each concrete instantiation is compiled as its own ordinary
+declaration, so generic code has no run-time representation cost
+and no dynamic dispatch. A type parameter used as a value type is
+`param:T` inside the declaring body; operations that need a
+concrete type (arithmetic, comparison, `say`) on a bare `param:T`
+are errors — monomorphized clones are re-checked concretely.
+
+`Option<T>` and `Result<T, E>` are built-in generic structs with a
+discriminator field `tag` (`1` for `some`/`ok`, `0` for
+`none`/`err`), a payload field `value` (Option) or `ok`/`err`
+(Result). Constructors `some(x)`, `none()`, `ok(x)`, `err(e)` build
+them; `none()` (and `ok`/`err` payload selection by expected type)
+takes its payload type from context — annotate a declaration,
+return type, or parameter when inference has nothing to work from.
+Predicates `isSome`/`isNone`/`isOk`/`isErr` borrow the container;
+`unwrapOr(container, fallback)` consumes both arguments and yields
+the payload when present, else the fallback.
+
+### 4.2 Refinement-lite
+
+`i64[lo,hi]` (decimal bounds, `lo <= hi`) is an integer type with a
+statically declared range, usable wherever a concrete type is.
+Storage and arithmetic are exactly `i64`. Converting a value into
+a refined type is checked: integer literals are range-checked at
+compile time (KRY4016); all other values are checked at run time
+at the conversion point — declarations, assignments, call
+arguments, returns, struct fields (interpreter KRY5008; native
+builds abort). Refined types convert freely to/from `i64` (subject
+to the check) and participate in integer arithmetic and `%` with
+other integer types. `drop` on a refined integer is KRY4015 (it is
+a Copy type).
 
 ## 5. Scope and functions
 
@@ -118,6 +169,20 @@ conversion rules.
 - A non-void function must return on every path (KRY3012); a return
   with a value is required exactly when the return type is non-void.
 - Top-level statements run as the program body (`main`).
+- A function may declare **capabilities** with a `needs { ... }`
+  clause after its return type: `fn f() -> i64 needs { io } { ... }`.
+  Inside such a function, uses that require a capability must be
+  declared: `say` requires `io`, `sha256` requires `hash`,
+  `spawn`/`chan<T>()`/`send`/`recv`/`join`/`dup` require `thread`
+  (unlisted use is KRY6001). The requirement is transitive through
+  calls: calling a function whose effective capabilities are not
+  all declared is KRY6001 at the call site. Unknown capability
+  names are KRY6003; known names are `io`, `hash`, `thread`, `fs`,
+  `net`, `time`, `env`, `rand`. Functions without a `needs` clause
+  are unchecked (legacy behaviour). Separately, the granted
+  profile (`--capabilities` on the CLI, `CheckOptions.capabilities`
+  in the API) restricts which effective capabilities any code may
+  use at all (KRY6002); unset means all known capabilities granted.
 
 ## 6. Structs, enums, and match
 
@@ -226,9 +291,21 @@ name collisions are ordinary duplicate-declaration errors.
   implicit conversion; use the casts `i64(x)` (truncates toward zero)
   and `f64(x)`.
 - `&&`/`||` short-circuit in all backends. Equality on strings
-  compares contents. `+` on strings is not supported (KRY3002)
-  because owned-string concatenation semantics are not yet
-  implemented.
+  compares byte contents (including any embedded NUL bytes).
+- **Strings (v0.5.1)** are length-aware UTF-8 byte sequences with an
+  explicit length in every engine — never bare NUL-terminated C
+  strings — so embedded NULs survive printing, hashing, comparison,
+  and concatenation. `len(s)` is the **byte** length; `chars(s)`
+  counts Unicode code points. `s[i]` and `slice(s, a, b)` operate on
+  **code points** (not grapheme clusters): `slice(s, a)` is
+  `slice(s, a, chars(s))`, and an empty range yields `""`. `+`
+  concatenates two strings and `+=` appends in place; operands are
+  borrowed, and the result owns a fresh buffer. Reading `s[i]`
+  yields the one-code-point string. An out-of-range code-point index
+  or slice bound is KRY5007 in the interpreter and aborts the
+  program in native builds. Strings are immutable places: writing
+  `s[i] = ...` (or borrowing a single element) is rejected
+  (KRY4013). `sha256(s)` hashes exactly the `len(s)` bytes.
 - Array indexing is bounds-checked in every engine: an index `< 0`
   or `>= N` throws **KRY5006** in the interpreter and aborts the
   program in native builds (the C backend prints `Krypton runtime
@@ -249,25 +326,33 @@ name collisions are ordinary duplicate-declaration errors.
   digits) and JavaScript's shortest-round-trip formatting in the
   interpreter, so very precise float printing can differ between the
   interpreter and native builds.
-- Strings in compiled programs reference literals or runtime-allocated
-  buffers (SHA-256 results). v0.3 has no deterministic drop/free:
-  moved-from variables simply become unusable at compile time, and
-  runtime allocations (strings, channels, spawn argument packs) are
-  not freed (see OWNERSHIP doc).
+- Strings in compiled programs are `(pointer, byte-length, owned)`
+  triples referencing literals (`owned` clear) or runtime-allocated
+  buffers (concatenation, indexing, slicing, and SHA-256 results
+  are `owned`). Ownership is move-based as before; `+`/`+=` borrow
+  their operands and allocate a fresh result buffer. Owning values
+  (strings and containers of them) are destroyed deterministically
+  exactly once — at scope exit, on overwrite, on transfer, or via
+  `drop(x)` (KRY4015) — in all engines; see the OWNERSHIP doc for
+  the branch-merge rule and the remaining limits (channels and
+  spawn packs are not freed yet).
 
 ## 11. Built-in functions
 
-`len`, `sha256`, `abs`, `min`, `max`, the casts `i64`/`f64`, and the
-concurrency built-ins `send`, `recv`, `join`, `dup` (plus the `spawn`
-expression and `chan<T>()` creation syntax). User code cannot
-redefine built-ins (KRY3017). See STANDARD-LIBRARY.md. `sha256` and
-all concurrency built-ins require the standard runtime profile
-(KRY3101 under `--runtime minimal`).
+`len`, `chars`, `slice`, `sha256`, `abs`, `min`, `max`, `drop`, the
+casts `i64`/`f64`, the concurrency built-ins `send`, `recv`,
+`join`, `dup` (plus the `spawn` expression and `chan<T>()` creation
+syntax), and the `Option`/`Result` built-ins `some`, `none`, `ok`,
+`err`, `isSome`, `isNone`, `isOk`, `isErr`, `unwrapOr` (§4.1). `drop(x)` destroys an owning value in place and consumes
+the variable/place (KRY4015 when the argument owns nothing).
+User code cannot redefine built-ins (KRY3017). See
+STANDARD-LIBRARY.md. `sha256` and all concurrency built-ins require
+the standard runtime profile (KRY3101 under `--runtime minimal`).
 
-## 12. Planned (not in v0.4)
+## 12. Planned (not in v0.5.1)
 
-Generics, closures, dynamic collections (vectors/maps/sets beyond
-fixed-size arrays), string concatenation, reference-typed struct
-fields, string/other channel element types, error types (`Result`),
-iterators, FFI `unsafe` blocks, drop/free semantics, WebAssembly
-and smart-contract targets. Ordering and details: ROADMAP.md.
+Closures, dynamic collections (vectors/maps/sets beyond
+fixed-size arrays), reference-typed struct fields, string/other
+channel element types, iterators, trait-like interfaces, FFI
+`unsafe` blocks, WebAssembly and smart-contract targets.
+Ordering and details: ROADMAP.md.

@@ -2,6 +2,7 @@
 // @types/node (the project deliberately keeps zero runtime dependencies).
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: string): string;
+  export function readFileSync(path: string): Uint8Array;
   export function writeFileSync(path: string, data: string): void;
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
@@ -30,6 +31,9 @@ declare const process: {
 };
 declare const Buffer: {
   alloc(size: number): Uint8Array;
+};
+declare const TextDecoder: new (label?: string, options?: { fatal?: boolean }) => {
+  decode(input: Uint8Array): string;
 };
 declare const __dirname: string;
 declare function require(id: string): any;

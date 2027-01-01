@@ -21,10 +21,11 @@ test('LLVM: mixed int/float arithmetic emits a real sitofp instruction', () => {
   assert.doesNotMatch(ir, /fadd double [^\n]*sitofp/);
 });
 
-test('LLVM: user strings are never used as the printf format string', () => {
+test('LLVM: user strings print via fwrite with explicit length, never as the printf format', () => {
   const ir = kr.emitLLVM(parse(`say "%s %d %%n";`));
-  assert.match(ir, /@\.fmt\.str = .*"%s/);
-  assert.match(ir, /@printf\(ptr @\.fmt\.str, ptr @\.str0\)/);
+  assert.match(ir, /insertvalue %kr_string zeroinitializer, ptr @\.str0, 0/);
+  assert.match(ir, /call i64 @fwrite\(ptr %v\d+, i64 1, i64 %v\d+, ptr %v\d+\)/);
+  assert.doesNotMatch(ir, /@printf\(ptr @\.fmt\.str, ptr @\.str0\)/);
 });
 
 test('LLVM: booleans print via select between "true" and "false"', () => {
@@ -43,9 +44,10 @@ say i;`));
   assert.match(ir, /br label %L\d+/);
 });
 
-test('LLVM: string equality compares contents with strcmp', () => {
+test('LLVM: string equality compares length and bytes with memcmp (length-aware)', () => {
   const ir = kr.emitLLVM(parse(`say "a" == "b";`));
-  assert.match(ir, /call i32 @strcmp/);
+  assert.match(ir, /call i32 @memcmp/);
+  assert.doesNotMatch(ir, /@strcmp\(/);
 });
 
 test('C backend: generated source is self-contained C11 with runtime declarations', () => {

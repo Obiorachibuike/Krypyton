@@ -7,17 +7,18 @@ import { emitCraneliftPlan } from "./craneliftPlan";
 import { formatProgram } from "./formatter";
 import { VERSION } from "./index";
 import { interpret, runTests } from "./interpreter";
-import { loadProgramFromFile } from "./loader";
+import { loadProgramFromFile, readSourceText } from "./loader";
 import { runLsp } from "./lsp";
 import { tokenize } from "./lexer";
 import { emitLLVM } from "./llvm";
+import { assertKirVerified, optimizeKir, printKir } from "./kir";
 import { packageCommand } from "./package";
 import { Parser } from "./parser";
-import { checkProgramDetailed } from "./semantic";
+import { checkProgramDetailed, KNOWN_CAPABILITIES } from "./semantic";
 import { BackendName, createBackend, RuntimeProfile } from "./backend";
 import { KryptonError } from "./token";
 
-const COMMANDS = ["check", "run", "build", "emit-llvm", "emit-c", "emit-cranelift", "test", "fmt", "lint", "init", "new", "lsp", "add", "remove", "update", "audit"];
+const COMMANDS = ["check", "run", "build", "emit-llvm", "emit-c", "emit-kir", "emit-cranelift", "test", "fmt", "lint", "init", "new", "lsp", "add", "remove", "update", "audit"];
 
 function usage(): string {
   return [
@@ -28,10 +29,13 @@ function usage(): string {
     "Commands:",
     "  check <file>                 Parse, type-check and ownership-check a file",
     "  run <file>                   Run a file with the development interpreter",
-    "  build <file> [-o out] [--backend llvm|c|cranelift] [--opt debug|release] [--runtime minimal|standard]",
+    "  build <file> [-o out] [--backend llvm|c|cranelift] [--opt debug|release] [--runtime minimal|standard] [--capabilities io,hash,...]",
+    "                                 --capabilities grants the listed capabilities (needs { ... }); empty list grants none (KRY6002)",
     "                                 Build a native executable (default: llvm via Clang)",
     "  emit-llvm <file> [-o out.ll] Write LLVM IR",
     "  emit-c <file> [-o out.c]     Write generated C11 source",
+    "  emit-kir <file> [-o out.kir] [--opt debug|release]",
+    "                                 Write the verified KIR intermediate representation (release applies folding/CSE/DCE)",
     "  emit-cranelift <file> [-o out.json]",
     "                                 Write the Cranelift plan document (protocol v1; codegen not yet available)",
     "  lsp                          Start the language server on stdio (see docs/LSP.md)",
@@ -57,6 +61,8 @@ interface FileArgs {
   backend: BackendName;
   opt: "debug" | "release";
   runtime: RuntimeProfile;
+  /** Granted capabilities (Stage 4); unset = all known granted. */
+  capabilities?: string[];
 }
 
 function parseFileArgs(args: string[]): FileArgs {
@@ -90,6 +96,12 @@ function parseFileArgs(args: string[]): FileArgs {
       const value = arg.slice(arg.indexOf("=") + 1);
       if (value !== "minimal" && value !== "standard") throw new KryptonError(`Unknown runtime profile '${value}' (expected minimal or standard)`, 1, 1, "KRY2001");
       out.runtime = value;
+    } else if (arg === "--capabilities") {
+      const value = args[++i];
+      if (value === undefined) throw new KryptonError("Missing value after --capabilities", 1, 1, "KRY2001");
+      out.capabilities = parseCapabilities(value);
+    } else if (arg.startsWith("--capabilities=")) {
+      out.capabilities = parseCapabilities(arg.slice("--capabilities=".length));
     } else if (arg.startsWith("-")) {
       throw new KryptonError(`Unknown option '${arg}'`, 1, 1, "KRY2001");
     } else if (!out.file) {
@@ -101,18 +113,30 @@ function parseFileArgs(args: string[]): FileArgs {
   return out;
 }
 
-function loadProgram(file: string, check: boolean, runtime: RuntimeProfile = "standard") {
+function parseCapabilities(value: string): string[] {
+  if (value === "") return [];
+  const caps = value.split(",").map((c) => c.trim()).filter((c) => c.length > 0);
+  for (const c of caps) {
+    if (!KNOWN_CAPABILITIES.includes(c)) {
+      throw new KryptonError(`Unknown capability '${c}' (known: ${KNOWN_CAPABILITIES.join(", ")})`, 1, 1, "KRY2001");
+    }
+  }
+  return caps;
+}
+
+function loadProgram(file: string, check: boolean, runtime: RuntimeProfile = "standard", capabilities?: string[]) {
   // Loader resolves `import "…"` lines into a single merged program.
   const program = loadProgramFromFile(file);
-  const result = check ? checkProgramDetailed(program, { runtimeProfile: runtime }) : { warnings: [] as string[] };
+  const result = check ? checkProgramDetailed(program, { runtimeProfile: runtime, capabilities }) : { warnings: [] as string[] };
   return { program, warnings: result.warnings };
 }
 
 function loadRawProgram(file: string) {
   let source: string;
   try {
-    source = readFileSync(file, "utf8");
-  } catch {
+    source = readSourceText(file);
+  } catch (e) {
+    if (e instanceof KryptonError) throw e;
     throw new KryptonError(`Cannot read source file '${file}'`, 1, 1, "KRY2002");
   }
   return new Parser(tokenize(source)).parse();
@@ -185,25 +209,25 @@ function main(): void {
 
   switch (command) {
     case "check": {
-      const { warnings } = loadProgram(file, true, args.runtime);
+      const { warnings } = loadProgram(file, true, args.runtime, args.capabilities);
       printWarnings(warnings);
       console.log("Krypton: no errors found");
       return;
     }
     case "lint": {
-      const { warnings } = loadProgram(file, true, args.runtime);
+      const { warnings } = loadProgram(file, true, args.runtime, args.capabilities);
       printWarnings(warnings);
       console.log(`Krypton lint: no errors${warnings.length ? `, ${warnings.length} warning(s)` : ""}`);
       return;
     }
     case "run": {
-      const { program } = loadProgram(file, false, args.runtime);
-      for (const line of interpret(program, { runtimeProfile: args.runtime })) console.log(line);
+      const { program } = loadProgram(file, false, args.runtime, args.capabilities);
+      for (const line of interpret(program, { runtimeProfile: args.runtime, capabilities: args.capabilities })) console.log(line);
       return;
     }
     case "test": {
-      const { program } = loadProgram(file, false, args.runtime);
-      const results = runTests(program, { runtimeProfile: args.runtime });
+      const { program } = loadProgram(file, false, args.runtime, args.capabilities);
+      const results = runTests(program, { runtimeProfile: args.runtime, capabilities: args.capabilities });
       if (results.length === 0) {
         throw new KryptonError("No test_* functions found in this file", 1, 1, "KRY2004");
       }
@@ -225,28 +249,37 @@ function main(): void {
       return;
     }
     case "emit-llvm": {
-      const { program } = loadProgram(file, true, args.runtime);
+      const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.ll`;
       writeFileSync(output, emitLLVM(program, args.runtime));
       console.log(`LLVM IR written to ${output}`);
       return;
     }
     case "emit-c": {
-      const { program } = loadProgram(file, true, args.runtime);
+      const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.c`;
       writeFileSync(output, emitC(program, args.runtime));
       console.log(`C source written to ${output}`);
       return;
     }
+    case "emit-kir": {
+      const { program } = loadProgram(file, true, args.runtime, args.capabilities);
+      const output = args.output ?? `${file}.kir`;
+      let mod = assertKirVerified(program);
+      if (args.opt === "release") mod = optimizeKir(mod);
+      writeFileSync(output, printKir(mod));
+      console.log(`KIR written to ${output}`);
+      return;
+    }
     case "emit-cranelift": {
-      const { program } = loadProgram(file, true, args.runtime);
+      const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.cranelift.json`;
       writeFileSync(output, emitCraneliftPlan(program));
       console.log(`Cranelift plan document written to ${output} (code generation is not available yet; see BACKENDS.md)`);
       return;
     }
     case "build": {
-      const { program } = loadProgram(file, true, args.runtime);
+      const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const artifact = createBackend(args.backend).emit(program, {
         runtime: args.runtime,
         optimization: args.opt,

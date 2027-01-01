@@ -118,10 +118,11 @@ time and catalogued in ERROR-CODES.md):
 ## 7. Memory on constrained RAM
 
 Today's model — stack slots, value structs, fixed-size arrays,
-leaked runtime allocations (no drop/free) — is *predictable* but
-not yet *sufficient* for long-running firmware. The embedded
-profile therefore depends on the v0.5 memory work; candidate
-directions, decision recorded here when taken:
+deterministically freed owned strings/containers (channels and
+spawn packs still leak) — is *predictable* but not yet
+*sufficient* for long-running firmware. The embedded profile
+therefore depends on the later memory work; candidate directions,
+decision recorded here when taken:
 
 - **Static/stack-first discipline:** profile rules that keep
   allocations bounded and visible (fixed-size arrays help here).

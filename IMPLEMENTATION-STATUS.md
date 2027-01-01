@@ -1,7 +1,8 @@
 # Implementation status
 
-Last verified: 2026-12-31, on `main` at `b87b6e4` (merge of PR #2:
-v0.3.0 plus the v0.4.0 fixed-size-array milestone).
+Last verified: 2026-12-31, on the v0.5.1 branch (string runtime and
+memory-safety foundation; builds on `main` at `9394672`, which merged
+the ecosystem blueprint and embedded-target design docs, PR #3).
 Environment for the verification below: Node.js v22.22.3, TypeScript
 5.9.3 (dev dependency), GCC 12.2.0 (`cc`), Linux x86-64 sandbox.
 **Clang, Rust, and Go were not installed** in that environment (see
@@ -164,7 +165,7 @@ zip and the repo could not be built or tested as checked out.
   `bigint` diverged on overflow); the `\0` string escape and raw
   embedded NULs are rejected (KRY1003) instead of silently
   truncating in NUL-terminated native code — full length-aware
-  strings remain planned. The audit's definite-return concern was
+  strings remained planned then and landed in v0.5.1. The audit's definite-return concern was
   checked and **not** reproduced (the analysis already requires
   both `if`/`else` branches and every `match` arm to return);
   path-sensitivity is now locked in by tests (while-only returns,
@@ -190,7 +191,112 @@ zip and the repo could not be built or tested as checked out.
   trailing call after the loop was accepted).
 - **Not yet in v0.4** (queued after arrays): generics, user error
   handling (`Result`-style), length-aware strings, typed-IR (KIR)
-  refactor. Nothing below claims them.
+  refactor. Nothing below claims them. (Length-aware strings landed
+  in v0.5.1, below.)
+
+## What v0.5.1 implements (string runtime and memory safety foundation)
+
+- **One consistent, length-aware string model in every engine**:
+  strings are UTF-8 byte sequences carried with an explicit byte
+  length (interpreter string values; C `kr_string { ptr, len }`;
+  LLVM `%kr_string { ptr, i64 }`). Embedded NUL bytes (`\0` or raw)
+  are ordinary data: printing (`fwrite` with length), equality
+  (length + `memcmp`), and `sha256` all operate on the full byte
+  sequence. No engine treats a string as a NUL-terminated C string.
+- **Operations**: `+`/`+=` concatenation (operands borrowed, fresh
+  result buffer), `len` = byte length, `chars` = code-point count,
+  `s[i]` and `slice(s, a[, b])` by code point. Out-of-range string
+  indexing/slicing is KRY5007 in the interpreter and aborts natively;
+  string elements are immutable places (KRY4013 on write/borrow).
+  Source files with invalid UTF-8 are rejected with KRY1004.
+- **Memory**: concatenation results are runtime allocations that are
+  **not freed yet** (documented limitation; deterministic drop/free
+  is a later milestone). The move/borrow checker guarantees no
+  use-after-move, double-move, or dangling borrow through the new
+  operations; the C run under AddressSanitizer/UBSan is clean
+  (leak reporting disabled for the known unfreed buffers).
+- **Verified**: `tests/strings.test.cjs` (21 passing, 1 LLVM-native
+  skip locally when Clang is absent) plus the full suite at 196
+  passed / 0 failed / 2 skipped (LLVM-native tests; see below).
+  (The v0.5.1 "not freed yet" note above is superseded by Stage 3.)
+
+## What Stage 2/3 implement (typed IR + deterministic destruction)
+
+- **KIR** (`src/kir.ts`, `KIR_VERSION=1`): typed CFG IR with slot
+  memory, SSA temporaries, ownership `access` annotations, a
+  block-local verifier (`verifyKir`), a release optimiser
+  (constant folding, CSE, DCE), and a text printer. Lowering emits
+  `drop` instructions for deterministic destruction and the
+  verifier enforces exactly-once. `emitC`/`emitLLVM` refuse
+  unverified IR (KRY0002) but still generate from the AST today;
+  `krypton emit-kir [--opt release]` dumps KIR.
+- **Deterministic destruction**: checker `drop` built-in (KRY4015),
+  interpreter tombstones + `interpretWithStats()` drop counts,
+  C/LLVM `owned`-flagged strings with `kr_drop_string` (plus
+  per-struct drop helpers) and copying `s[i]`/`slice`. Branch
+  merges are static and identical in all engines (checker
+  `movedAfter` annotations drive the interpreter; snapshot/merge
+  discipline drives C/LLVM/KIR): consumed on some falling paths
+  only ⇒ destroyed there, leaked elsewhere. Channels/spawn packs
+  still leak; nested-expression temporaries are a documented
+  remaining native leak.
+- **Verified (2026-12-31, this branch)**: `tests/kir.test.cjs`,
+  `tests/destruction.test.cjs` (interpreter counts, checker
+  KRY4001/KRY4015, KIR exactly-once incl. duplicated-drop rejection,
+  C output + ASan-clean runs, LLVM IR shape); full suite 224
+  passed / 0 failed / 3 skipped locally (LLVM-native tests; Clang
+  absent locally, CI covers).
+  Ad-hoc ASan probes (16 C cases + 6 branch cases) also clean.
+- Stage 4 (generics/Option/Result/refinements/capabilities):
+  `npm test` → **250 passed, 0 failed, 4 skipped** (254 total).
+  Skips are the LLVM-native tests (no Clang in the sandbox; CI
+  covers native execution). One pre-existing message assertion in
+  `tests/language.test.cjs` was updated to the Stage 4
+  assignability wording (same KRY3004 code/behaviour).
+
+## What Stage 4 implements (generics, Option/Result, refinements, capabilities)
+
+- **Generics by monomorphization**: type parameters on functions
+  and structs, explicit or inferred type arguments. The checker
+  clones each concrete instantiation into an ordinary declaration
+  (`__kr_gen_<fn>__<args>`, `<Struct>__<args>`), so interpreter,
+  KIR, C, and LLVM need no generic machinery — templates are
+  skipped by every backend. Template bodies are checked once with
+  `param:T` types; clones are re-checked concretely (a
+  `param`-typed field/element move is permitted in the template
+  and decided for real in the clone).
+- **`Option<T>` / `Result<T, E>`**: synthesized structs (`tag` +
+  payload fields) plus synthesized constructor functions
+  (`__kr_some_...` etc.) appended to the program by the checker.
+  `some`/`none`/`ok`/`err` never reach KIR as builtins;
+  `isSome`/`isNone`/`isOk`/`isErr` borrow; `unwrapOr` consumes
+  both arguments in every engine (checker transfers, interpreter
+  `argTransfers`, C/LLVM move marking, KIR `consumeTemp`).
+  Re-checking an already-monomorphized program (backends do this
+  through the KIR gate) recovers payload registrations from the
+  synthesized struct shapes, so checking is idempotent.
+- **Refinement-lite**: `i64[lo,hi]` types with `i64` storage.
+  Literals are range-checked at compile time (KRY4016);
+  conversions of other values are checked at run time
+  (interpreter KRY5008; C `kr_check_i64_range` and LLVM
+  `@kr_check_i64_range` abort with the same diagnostic). KIR
+  canonicalizes refined types to `i64` (the concrete backends,
+  which generate from the AST, enforce the ranges).
+- **Capabilities**: `needs { io, hash, thread, fs, net, time, env,
+  rand }` clauses, enforced transitively in the checker
+  (declared + direct builtin caps + callee effective sets;
+  KRY6001), unknown names KRY6003, and an optional granted profile
+  (`CheckOptions.capabilities`, CLI `--capabilities`) restricting
+  effective capabilities (KRY6002). Functions without a clause
+  are unchecked (legacy behaviour).
+- **Verified (2026-12-31, this branch)**: `tests/generics.test.cjs`
+  (27 tests: interpreter/checker behaviour, KIR verification +
+  clone/ctor presence, formatter round-trip, CLI capability
+  granting, native-C output parity incl. ASan-clean
+  `Option<string>` payload destruction and the refined-range
+  abort; LLVM native skipped locally — no Clang — with IR-shape
+  assertions instead). Full suite: 254 tests, 250 passed,
+  0 failed, 4 skipped.
 
 ## Test results (actually executed, 2026-12-31)
 
@@ -213,6 +319,12 @@ zip and the repo could not be built or tested as checked out.
   rejection).
 - v0.4 (arrays so far): `npm test` → **175 passed, 1 skipped, 0
   failed** (176 total), the skip again being local Clang absence.
+- v0.5.1 (strings): `npm test` → **196 passed, 0 failed, 2 skipped**
+  (198 total). The 2 skips are the Clang/LLVM-native tests (no Clang
+  in the sandbox; LLVM string code is verified by IR assertions here
+  and executed natively in CI). The suite includes
+  `tests/strings.test.cjs` (21 passed, 1 skipped) and an
+  ASAN/UBSan-clean native string run.
   New suite: `tests/arrays.test.cjs` (21 tests) covering
   all-engine conformance (interpreter = C locally; the LLVM native
   cases execute in CI where Clang is installed — run
@@ -224,23 +336,26 @@ zip and the repo could not be built or tested as checked out.
 
 ## Known limitations (do not paper over these)
 
-1. **No drop/free semantics.** Moves/borrows are compile-time
-   discipline; native allocations (strings, channels, spawn packs)
-   leak. That bounds program lifetime/memory growth and is not
-   production memory management. No Rust-level memory-safety claim
-   is made until this and item 2 are closed.
+1. **Destruction is partial.** Owned string/struct/array values are
+   destroyed deterministically in all engines (Stage 3). Still
+   leaking: channels and spawn argument packs natively; values
+   consumed on only some falling-through paths leak on the others
+   (no runtime drop flags); transient subexpression temporaries
+   nested inside larger expressions natively. No Rust-level
+   memory-safety claim is made while these remain.
 2. Borrowing is deliberately narrower than Rust's: no reference
    struct fields (KRY4012), no closures capturing borrows, no
-   explicit lifetimes, no generics/traits. Control-flow merging is
+   explicit lifetimes, no traits. Control-flow merging is
    conservative and may reject some valid programs.
-3. No generics, closures, dynamic collections beyond fixed-size
-   arrays, string concatenation, string channels, length-aware
-   strings (embedded NUL is rejected with KRY1003 rather than
-   truncating silently in native code), `Result`/error types,
-   iterators, FFI/`unsafe`, WebAssembly, or embedded/bare-metal
-   targets yet (embedded is designed — execution profiles,
-   architectures, verified blocker inventory, staged milestones —
-   in EMBEDDED.md; nothing embedded is implemented).
+3. No closures, dynamic collections beyond fixed-size arrays,
+   string channels, traits, iterators, FFI/`unsafe`, WebAssembly,
+   or embedded/bare-metal targets yet (embedded is designed —
+   execution profiles, architectures, verified blocker inventory,
+   staged milestones — in EMBEDDED.md; nothing embedded is
+   implemented). Generics, `Option`/`Result`, refinement-lite,
+   and `needs` capabilities landed in Stage 4 (above). Refinement
+   checking is conversion-point only (no flow-sensitive narrowing
+   of values inside the range).
 4. Documented interpreter/native divergences: variable division by
    zero is UB natively (KRY5001 only in the interpreter) and
    `INT64_MIN / -1` wraps in the interpreter but traps natively;
@@ -270,10 +385,10 @@ zip and the repo could not be built or tested as checked out.
 2. Drop/free (or arena) semantics for owned strings and channels —
    the prerequisite for any stronger memory-safety claim.
 3. LLVM-backend concurrency (pthread lowering) to close KRY3102.
-4. Generics, user error handling, length-aware strings, and the
-   typed-IR (KIR) refactor (the remaining v0.4 queue), then dynamic
-   collections + first real standard-library modules written
-   against a documented runtime ABI; string channels.
+4. Dynamic collections + first real standard-library modules
+   written against a documented runtime ABI; string channels;
+   generating native code *from* KIR (Stage 5 candidate) so KIR
+   carries refinement checks too.
 5. Rust Cranelift helper implementation in a Rust-equipped
    environment, conformance-tested against the shared corpus.
 6. Comparative benchmarks vs Rust/Go on a machine with those

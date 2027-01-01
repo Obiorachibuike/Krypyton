@@ -15,11 +15,12 @@ Language/toolchain properties (verified by the test suite):
 - **No unsafe surface**: no raw pointers, manual allocation/free,
   indexing, or `unsafe` blocks; buffer overflow, use-after-free,
   and double-free have no syntax in safe code. Ownership moves and
-  borrowing are checked (KRY4001–KRY4014: conflicting borrows,
+  borrowing are checked (KRY4001–KRY4015: conflicting borrows,
   use-after-move, write-through-shared, dangling references,
-  cross-thread references) and `const` is enforced (KRY3009). Drop/
-  free semantics are not yet implemented (native allocations leak)
-  — see OWNERSHIP-AND-BORROWING.md for the precise, limited claim.
+  cross-thread references, invalid `drop`) and `const` is enforced
+  (KRY3009). Deterministic destruction covers owned string/struct/
+  array values; channels and spawn packs still leak natively — see
+  OWNERSHIP-AND-BORROWING.md for the precise, limited claim.
 - **Format-string bug fixed**: `say` on a string uses `"%s\n"` as
   the printf format in native code; user-controlled `%` sequences
   are data, tested explicitly (`say "%s %d %%n"`).

@@ -100,8 +100,11 @@ Explicitly **not yet**: length-aware strings and the memory-safety
 foundation are the v0.5.1 step (in progress on top of v0.4); after
 that, generics → `Result`-style error handling → typed-IR (KIR)
 refactor. Also absent: closures, dynamic collections
-(vectors/maps), reference struct fields, drop/free (native
-allocations currently leak — documented).
+(vectors/maps), reference struct fields. Deterministic drop/free
+for owned string/struct/array values and the KIR foundation have
+since landed (Stages 2–3); channels/spawn packs still leak, and
+conditionally consumed values need drop flags (see
+OWNERSHIP-AND-BORROWING.md).
 
 ## 4. Compiler and runtime architecture
 
@@ -268,7 +271,7 @@ still to be taken and recorded here when made:
 | v0.1–v0.2 ✅ | Foundation | Source extracted, rename + compat, CI-friendly build/test, LLVM+C backends |
 | v0.3 ✅ | Ownership engine | Structs/enums/`match`, borrowing, modules, profiles, concurrency, package manager (local), LSP |
 | v0.4 🔶 | Complete language core | Fixed-size arrays ✅ (PR #2, merged); generics/error handling/typed IR moved to the v0.5 sequence below |
-| v0.5 | Language expansion | String runtime & memory-safety foundation (v0.5.1: length-aware UTF-8 strings, concatenation, indexing/slicing, cross-backend consistency), then drop/free, dynamic collections, `Result`/`Option`, io/fs/path/process/time modules behind a documented runtime ABI; embedded-profile groundwork (freestanding C emission, stage E1 — EMBEDDED.md §9) |
+| v0.5 | Language expansion | String runtime & memory-safety foundation (v0.5.1: length-aware UTF-8 strings, concatenation, indexing/slicing, cross-backend consistency), then typed IR + deterministic destruction (Stages 2–3), generics/`Option`/`Result`/refinement-lite/`needs` capabilities (Stage 4) ✅, dynamic collections, io/fs/path/process/time modules behind a documented runtime ABI; embedded-profile groundwork (freestanding C emission, stage E1 — EMBEDDED.md §9) |
 | v0.6 | Backend & networking | LLVM concurrency, Cranelift codegen in a Rust-equipped environment, networking stack |
 | v0.7 | Blockchain | Byte/serialization/crypto modules; deterministic WASM profile |
 | v0.8 | Cybersecurity | Audited crypto/KDF/CSPRNG modules; defensive tooling examples |

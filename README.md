@@ -1,7 +1,7 @@
 # Krypton
 
 A statically typed, compiled, general-purpose programming language in
-early development (currently **v0.4.0**), aimed at systems programming,
+early development (currently **v0.5.1**), aimed at systems programming,
 backend services, blockchain engineering, and defensive security
 tooling. The TypeScript front end compiles Krypton programs to native
 executables through LLVM IR (Clang) or generated C11 (any C compiler);
@@ -15,7 +15,9 @@ execution profiles, never separate dialects.
 > control flow, a static type checker with ownership *and* borrowing
 > (compile-time rejection of conflicting borrows, use-after-move,
 > dangling references, and cross-thread references), fixed-size
-> arrays with bounds-checked indexing, file modules
+> arrays with bounds-checked indexing, generics by monomorphization
+> with built-in `Option`/`Result`, refinement-lite bounded integers,
+> `needs { ... }` capability declarations, file modules
 > (`import`), an interpreter, two native backends (C verified with GCC
 > in the development sandbox including thread-based concurrency; LLVM
 > verified natively in CI for both v0.2 and v0.3), minimal/standard
@@ -109,13 +111,20 @@ still passes. New code should use the `.kr` extension and the
 its meaning, and new syntax (`struct`/`enum`/`match`, `&`/`&mut`/`*`,
 `import`, `spawn`, `chan<T>`) is available on top of it. v0.4 adds
 fixed-size arrays (`[T; N]`, literals, checked indexing) on top of
-that, again additively.
+that, again additively. v0.5.1 makes strings a proper length-aware
+UTF-8 runtime type in every engine — concatenation (`+`/`+=`),
+code-point indexing/slicing, `chars`, and embedded NUL bytes — still
+additively. The unreleased Stage 2–4 work adds a typed IR (KIR) with a
+verifier gating both native backends, deterministic destruction of
+owning values, generics/`Option`/`Result`, refined integers
+(`i64[lo,hi]`), and capability declarations — still additively (see
+CHANGELOG.md).
 
 ## Documentation
 
 - [MASTER-BLUEPRINT.md](MASTER-BLUEPRINT.md) — vision, architecture, and ecosystem roadmap (start here)
 - [EMBEDDED.md](EMBEDDED.md) — embedded/bare-metal target design: execution profiles, architectures, staged milestones
-- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.4)
+- [LANGUAGE-SPEC.md](LANGUAGE-SPEC.md) — grammar and semantics (v0.5.1)
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) — audited, verified state
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TYPE-SYSTEM.md](TYPE-SYSTEM.md) ·
   [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md)
@@ -157,6 +166,8 @@ that, again additively.
   run on a machine that has them.
 
 Do not claim Rust-level memory safety or performance for Krypton:
-drop semantics do not exist yet (native allocations leak — see
-OWNERSHIP-AND-BORROWING.md), and no comparative Rust/C/Go benchmark
+deterministic destruction covers owned string/struct/array values,
+but channels and spawn packs still leak natively and values
+consumed on only some paths leak on the others (see
+OWNERSHIP-AND-BORROWING.md); and no comparative Rust/C/Go benchmark
 has been run yet.
