@@ -249,6 +249,9 @@ zip and the repo could not be built or tested as checked out.
   Ad-hoc ASan probes (16 C cases + 6 branch cases) also clean.
 - Stage 4 (generics/Option/Result/refinements/capabilities):
   `npm test` → **250 passed, 0 failed, 4 skipped** (254 total).
+- Stage 5 (backends consume KIR): `npm test` → **255 passed,
+  0 failed, 5 skipped** (260 total; skips are LLVM-native, no
+  Clang locally).
   Skips are the LLVM-native tests (no Clang in the sandbox; CI
   covers native execution). One pre-existing message assertion in
   `tests/language.test.cjs` was updated to the Stage 4
@@ -297,6 +300,39 @@ zip and the repo could not be built or tested as checked out.
   abort; LLVM native skipped locally — no Clang — with IR-shape
   assertions instead). Full suite: 254 tests, 250 passed,
   0 failed, 4 skipped.
+
+## What Stage 5 implements (backends consume KIR)
+
+- **C and LLVM code generation from verified KIR**: new modules
+  `src/kirC.ts` (`emitCFromKir`) and `src/kirLLVM.ts`
+  (`emitLLVMFromKir`). `emitC`/`emitLLVM` re-check, run the KIR
+  gate, lower, and generate from the module. Same runtime
+  conventions as the AST generators (kr_string triples, drop
+  helpers, inline channel/spawn machinery in C; in-module string
+  helpers in LLVM), so linking against
+  `runtime/krypton_runtime.c` is unchanged. LLVM concurrency
+  remains KRY3102.
+- **Refinement checks in KIR**: lowering emits `checkrange`
+  builtins (`constValue` = `"lo,hi"`, verifier-checked) at
+  conversions into refined types — declarations, variable
+  assignments (plain and compound), call/spawn arguments,
+  returns, and struct-literal fields. Both backends implement
+  `checkrange` via `kr_check_i64_range`. Array-literal elements
+  into refined element types are not wrapped (checker literal
+  checks still apply; interpreter behaviour unchanged).
+- **Legacy generators dormant**: `emitCLegacy` (`src/cbackend.ts`)
+  and `emitLLVMLegacy` (`src/llvm.ts`) are retained unreferenced
+  until CI's native LLVM execution confirms the KIR emitter;
+  deletion is the follow-up.
+- **Verified (this branch)**: `tests/stage5.test.cjs` (6 tests:
+  KIR checkrange presence/verifier acceptance, C+LLVM range
+  helper emission and emitC==emitCFromKir agreement, in-module
+  LLVM string helpers, KRY3102 parity, native-C output parity;
+  LLVM-native skipped without Clang) plus a structural IR audit
+  (label/SSA/call resolution over a feature corpus). Full suite
+  green with both backends KIR-based; several IR-shape assertions
+  in existing suites updated to KIR-emitter patterns (same
+  contracts, new names).
 
 ## Test results (actually executed, 2026-12-31)
 
@@ -386,9 +422,12 @@ zip and the repo could not be built or tested as checked out.
    the prerequisite for any stronger memory-safety claim.
 3. LLVM-backend concurrency (pthread lowering) to close KRY3102.
 4. Dynamic collections + first real standard-library modules
-   written against a documented runtime ABI; string channels;
-   generating native code *from* KIR (Stage 5 candidate) so KIR
-   carries refinement checks too.
+   written against a documented runtime ABI; string channels.
+   (Stage 5 — native code from KIR, including `checkrange`
+   refinement checks in KIR — is done; see the Stage 5 section
+   above. Remaining: delete the dormant legacy AST generators
+   after CI native LLVM confirms, then release-mode optimisation
+   through KIR.)
 5. Rust Cranelift helper implementation in a Rust-equipped
    environment, conformance-tested against the shared corpus.
 6. Comparative benchmarks vs Rust/Go on a machine with those

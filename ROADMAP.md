@@ -31,12 +31,15 @@ target design (profiles, architectures, staged milestones), see
    flags (conditionally consumed values currently leak on untaken
    paths), channel/spawn-pack freeing, reference struct fields,
    closures over borrows.
-5. **Typed IR + optimisation** — 🔶 Stage 2: KIR (`src/kir.ts`) with
+5. **Typed IR + optimisation** — ✅ Stage 2: KIR (`src/kir.ts`) with
    verifier, release optimiser (constant folding/CSE/DCE), text
-   dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`;
-   native emitters still generate from the AST. Next: generate
-   native code *from* KIR, then return-type/liveness analyses and
-   native-output DCE.
+   dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`.
+   Stage 5: both native backends generate *from* KIR
+   (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries refinement
+   checks (`checkrange`). Legacy AST generators retained dormant
+   until CI native LLVM confirms, then deleted. Next: liveness
+   analyses and native-output DCE (release mode through KIR),
+   removing the legacy generators.
 6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub
    Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
    reference lowering awaits CI re-verification. Remaining:

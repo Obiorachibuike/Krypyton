@@ -32,5 +32,5 @@ test('emits LLVM IR with native printf calls', () => {
   const ir = cbs.emitLLVM(program);
   assert.match(ir, /define i32 @main\(\)/);
   assert.match(ir, /@printf/);
-  assert.match(ir, /\\68\\65\\6c\\6c\\6f/);
+  assert.match(ir, /c\"hello\\00\"/); // Stage 5: KIR string const global
 });

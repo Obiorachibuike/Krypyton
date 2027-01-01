@@ -187,6 +187,11 @@ readable codebase (~5,800 lines) where a new IR layer is affordable.
 4. **Stage 5: backends consume KIR** (C first — it needs the least
    new machinery — then LLVM); real Cranelift codegen behind the
    frozen protocol.
+   ✅ *C and LLVM done*: `emitC`/`emitLLVM` generate from verified
+   KIR (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries `checkrange`
+   refinement checks. Legacy AST generators dormant pending CI
+   native LLVM confirmation. Cranelift codegen still pending a
+   Rust toolchain environment.
 5. **Stages 6–8: WASM target, blockchain/secure profiles with
    budgets, Guard-style static security checks** on KIR (the
    verifier is the natural home for capability enforcement).

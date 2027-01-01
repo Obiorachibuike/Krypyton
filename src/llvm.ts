@@ -1,7 +1,8 @@
 import { EnumDecl, Expr, FunctionDecl, Program, ResolvedType, Statement, StructDecl } from "./ast";
 import { arrayElemType, arrayLenOf, checkProgram, isArrayType, isMutableRefType, isRefinedInt, refinedBounds, refInfo, underlyingType } from "./semantic";
 import { KryptonError } from "./token";
-import { assertKirVerified } from "./kir";
+import { assertKirVerified, lowerToKir } from "./kir";
+import { emitLLVMFromKir } from "./kirLLVM";
 
 /**
  * LLVM IR emitter for Krypton v0.5.1 (opaque pointers, LLVM 15+).
@@ -1431,6 +1432,16 @@ class ModuleGen {
 export function emitLLVM(program: Program, profile: "minimal" | "standard" = "standard"): string {
   checkProgram(program, { runtimeProfile: profile });
   assertKirVerified(program); // KIR gate: invalid IR never reaches codegen (KRY0002)
+  // Stage 5: LLVM IR is generated from verified KIR (see kirLLVM.ts).
+  // The original AST-walking generator (emitLLVMLegacy below) is
+  // retained dormant for reference during the transition.
+  return emitLLVMFromKir(lowerToKir(program), profile);
+}
+
+/** Legacy AST-walking LLVM generator (pre-Stage 5), retained dormant. */
+function emitLLVMLegacy(program: Program, profile: "minimal" | "standard" = "standard"): string {
+  checkProgram(program, { runtimeProfile: profile });
+  assertKirVerified(program); // KIR gate: invalid IR never reaches codegen (KRY0002)
   const gen = new ModuleGen();
   gen.registerTypes(program);
   const fnText = program.functions.filter((fn) => !fn.typeParams?.length).map((fn) => gen.genFunction(fn));
@@ -1464,6 +1475,8 @@ export function emitLLVM(program: Program, profile: "minimal" | "standard" = "st
   const dropHelpers = gen.dropHelperFns();
   return [...header, ...fnText, ...(fnText.length ? [""] : []), ...helpers, ...(helpers.length ? [""] : []), ...dropHelpers, ...(dropHelpers.length ? [""] : []), mainText, ""].join("\n");
 }
+
+void emitLLVMLegacy;
 
 // Re-exported for callers that used the old type map name.
 export { isMutableRefType };

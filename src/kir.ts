@@ -41,6 +41,7 @@ import {
   arrayLenOf,
   checkProgram,
   isArrayType,
+  refinedBounds,
   refInfo,
   underlyingType,
 } from "./semantic";
@@ -161,6 +162,16 @@ const BUILTIN_SIGS: Record<string, BuiltinSig> = {
       const info = ctx.structs.get(a[0].slice(7));
       const pf = info?.fields.find((f) => f.name === "value") ?? info?.fields.find((f) => f.name === "ok");
       return pf && a[1] === pf.type ? pf.type : undefined;
+    },
+  },
+  // Stage 5 refinement-lite: runtime range check emitted by lowering
+  // at conversions into a refined type. constValue is "lo,hi".
+  checkrange: {
+    check: (a, instr) => {
+      if (a.length !== 1 || a[0] !== "i64") return undefined;
+      const m = /^(-?\d+),(-?\d+)$/.exec(instr.constValue ?? "");
+      if (!m || Number(m[1]) > Number(m[2])) return undefined;
+      return "i64";
     },
   },
 };
@@ -632,7 +643,14 @@ interface Place { ptr: Val; pointee: ResolvedType; rootSlot?: string }
 /** A named slot or anonymous temp slot tracked for deterministic
  *  destruction. `live` means the slot currently owns its value (it
  *  has not been moved out of or destroyed yet). */
-interface ScopeEntry { slot: string; type: ResolvedType; live: boolean }
+interface ScopeEntry {
+  slot: string;
+  type: ResolvedType;
+  live: boolean;
+  /** Stage 5: refined-integer bounds of this slot's declared type,
+   *  when it has one (storage is i64; conversions re-check). */
+  refined?: [number, number];
+}
 
 class FnLower {
   blocks: KirBlock[] = [];
@@ -719,6 +737,12 @@ class Lowerer {
   structs = new Map<string, StructInfo>();
   enums = new Map<string, EnumInfo>();
   sigs = new Map<string, FnSig>();
+  /** Stage 5: refined bounds by written AST type, per function
+   *  (parameters + return) and per struct field. KIR types
+   *  canonicalize refined integers to i64, so lowering recovers
+   *  the bounds here to emit checkrange conversions. */
+  private rawSigs = new Map<string, { params: ([number, number] | undefined)[]; returnBounds: [number, number] | undefined }>();
+  private rawStructFields = new Map<string, ([number, number] | undefined)[]>();
 
   constructor(program: Program) {
     const structNames = new Set(program.structs.map((s) => s.name));
@@ -733,7 +757,15 @@ class Lowerer {
     for (const e of program.enums) {
       this.enums.set(e.name, { name: e.name, variants: e.variants.map((v) => v.name) });
     }
+    for (const s of program.structs) {
+      if (s.typeParams?.length) continue;
+      this.rawStructFields.set(s.name, s.fields.map((f) => refinedBounds(f.type.name) ?? undefined));
+    }
     for (const fn of program.functions) {
+      this.rawSigs.set(fn.name, {
+        params: fn.params.map((p) => refinedBounds(p.type.name) ?? undefined),
+        returnBounds: refinedBounds(fn.returnType.name) ?? undefined,
+      });
       if (fn.typeParams?.length) continue; // Stage 4 template: clones are ordinary functions
       this.sigs.set(fn.name, {
         params: fn.params.map((p) => ({ name: p.name, type: resolveRawType(p.type.name, structNames, enumNames) })),
@@ -756,6 +788,14 @@ class Lowerer {
    *  not a reference (borrows own nothing). */
   isDroppable(t: ResolvedType): boolean {
     return t !== "void" && !refInfo(t) && !this.isCopy(t);
+  }
+
+  /** Stage 5: wrap an i64 SSA value with a checkrange conversion
+   *  when the target type is refined. Returns the (possibly new)
+   *  value id to use. */
+  private checkBounds(b: FnLower, id: number, bounds: [number, number] | undefined, loc: { line: number; column: number }): number {
+    if (!bounds) return id;
+    return b.val("i64", { op: "builtin", name: "checkrange", args: [id], constValue: `${bounds[0]},${bounds[1]}` }, loc).id;
   }
 
   /** Register a freshly produced droppable value as a statement
@@ -872,10 +912,12 @@ class Lowerer {
     for (const p of sig.params) {
       const value = b.freshValue();
       params.push({ name: p.name, type: p.type, value });
+      const pBounds = this.rawSigs.get(fn.name)?.params[params.length - 1];
+      const checked = this.checkBounds(b, value, pBounds, fn.params[params.length - 1]);
       const slot = b.allocSlot(p.name);
       b.emit({ op: "slot", args: [], name: slot, slotType: p.type, loc: fn.params[params.length - 1] });
-      b.emit({ op: "store", args: [value], name: slot, access: "write", loc: fn.params[params.length - 1] });
-      b.bind(p.name, { slot, type: p.type, live: this.isDroppable(p.type) });
+      b.emit({ op: "store", args: [checked], name: slot, access: "write", loc: fn.params[params.length - 1] });
+      b.bind(p.name, { slot, type: p.type, live: this.isDroppable(p.type), refined: pBounds });
     }
     this.lowerStmts(b, fn.body);
     this.finishFunction(b);
@@ -917,13 +959,16 @@ class Lowerer {
   private lowerStmt(b: FnLower, stmt: Statement): boolean {
     switch (stmt.kind) {
       case "declaration": {
-        const v = this.lowerExpr(b, stmt.value, true);
+        let v = this.lowerExpr(b, stmt.value, true);
+        const declBounds = stmt.declaredType ? refinedBounds(stmt.declaredType.name) : undefined;
+        const checkedId = this.checkBounds(b, v.id, declBounds ?? undefined, stmt);
+        if (checkedId !== v.id) v = { id: checkedId, type: v.type };
         const type = stmt.declaredType ? this.resolve(stmt.declaredType.name) : v.type;
         const slot = b.allocSlot(stmt.name);
         b.emit({ op: "slot", args: [], name: slot, slotType: type, loc: stmt });
         b.emit({ op: "store", args: [v.id], name: slot, access: "write", loc: stmt });
         this.consumeTemp(b, v.id); // ownership moved into the new slot
-        b.bind(stmt.name, { slot, type, live: this.isDroppable(type) });
+        b.bind(stmt.name, { slot, type, live: this.isDroppable(type), refined: declBounds ?? undefined });
         return true;
       }
       case "say": {
@@ -940,7 +985,9 @@ class Lowerer {
         return true;
       case "return": {
         if (stmt.value) {
-          const v = this.lowerExpr(b, stmt.value, true);
+          let v = this.lowerExpr(b, stmt.value, true);
+          const checkedId = this.checkBounds(b, v.id, this.rawSigs.get(b.name)?.returnBounds, stmt);
+          if (checkedId !== v.id) v = { id: checkedId, type: v.type };
           this.consumeTemp(b, v.id); // ownership passes to the caller
           this.emitAllDrops(b, stmt); // every other live local dies here
           b.emit({ op: "ret", args: [v.id], loc: stmt });
@@ -1077,7 +1124,8 @@ class Lowerer {
         // Overwriting a slot destroys its previous value first (the
         // RHS is already evaluated, so borrowing reads stay valid).
         if (!selfAssign) this.dropOldSlot(b, target.name, stmt);
-        this.writePlace(b, target, v.id, stmt);
+        const checkedId = this.checkBounds(b, v.id, b.lookup(target.name)?.refined, stmt);
+        this.writePlace(b, target, checkedId, stmt);
         const e = b.lookup(target.name);
         if (e) e.live = this.isDroppable(e.type);
       } else {
@@ -1105,6 +1153,10 @@ class Lowerer {
     // The replaced value (a string buffer for `+=`) is destroyed
     // after the new value has been computed from it.
     if (this.isDroppable(current.type)) this.emitDrop(b, current, stmt);
+    if (target.kind === "variable") {
+      const checkedId = this.checkBounds(b, result.id, b.lookup(target.name)?.refined, stmt);
+      if (checkedId !== result.id) result = { id: checkedId, type: result.type };
+    }
     this.consumeTemp(b, result.id);
     this.writePlace(b, target, result.id, stmt);
   }
@@ -1379,8 +1431,12 @@ class Lowerer {
         const info = this.structs.get(expr.typeName)!;
         const byName = new Map(expr.fields.map((f) => [f.name, f.value]));
         const args: number[] = [];
-        for (const f of info.fields) {
-          const v = this.lowerExpr(b, byName.get(f.name)!, true);
+        const fieldBounds = this.rawStructFields.get(expr.typeName);
+        for (let fi = 0; fi < info.fields.length; fi++) {
+          const f = info.fields[fi];
+          let v = this.lowerExpr(b, byName.get(f.name)!, true);
+          const checkedId = this.checkBounds(b, v.id, fieldBounds?.[fi], expr);
+          if (checkedId !== v.id) v = { id: checkedId, type: v.type };
           this.consumeTemp(b, v.id); // field values move into the struct
           args.push(v.id);
         }
@@ -1402,7 +1458,7 @@ class Lowerer {
           const move = !this.isCopy(sig.params[i].type);
           const v = this.lowerExpr(b, a, move);
           if (move) this.consumeTemp(b, v.id); // ownership moves into the task
-          return v.id;
+          return this.checkBounds(b, v.id, this.rawSigs.get(expr.name)?.params[i], expr);
         });
         return this.fresh(b, b.val("task", { op: "spawn", args, name: expr.name }, expr));
       }
@@ -1468,7 +1524,7 @@ class Lowerer {
       const move = !this.isCopy(sig.params[i].type);
       const v = this.lowerExpr(b, a, move);
       if (move) this.consumeTemp(b, v.id); // callee owns the argument now
-      return v.id;
+      return this.checkBounds(b, v.id, this.rawSigs.get(name)?.params[i], expr);
     });
     if (sig.returnType === "void") {
       b.emit({ op: "call", args, name, loc: expr });
@@ -1847,7 +1903,7 @@ function printInstr(instr: KirInstr, structs: Map<string, { fields: { name: stri
     case "unop": return `${res}unop ${instr.symbol} ${args} : ${instr.resultType}${access}`;
     case "cast": return `${res}cast ${args} : ${instr.resultType}`;
     case "call": return `${res}call @${instr.name}(${args})${instr.resultType && instr.resultType !== "void" ? ` : ${instr.resultType}` : ""}`;
-    case "builtin": return `${res}builtin ${instr.name}(${args})${instr.resultType && instr.resultType !== "void" ? ` : ${instr.resultType}` : ""}${instr.name === "chan_create" ? ` <${instr.constValue}>` : ""}`;
+    case "builtin": return `${res}builtin ${instr.name}(${args})${instr.resultType && instr.resultType !== "void" ? ` : ${instr.resultType}` : ""}${instr.name === "chan_create" || instr.name === "checkrange" ? ` <${instr.constValue}>` : ""}`;
     case "slot": return `slot ${instr.name} : ${instr.slotType}`;
     case "load": return `${res}load ${instr.name} : ${instr.resultType}${access}`;
     case "store": return `store ${instr.name}, ${args}`;

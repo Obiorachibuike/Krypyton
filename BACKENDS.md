@@ -89,12 +89,26 @@ interpreter; an abort — stderr message in C, bare `abort()` in
 LLVM — natively, with the same program-visible effect of immediate
 termination). Stage 4 refined integers follow the same policy:
 KRY5008 in the interpreter, abort natively (C prints the range
-diagnostic). KIR canonicalizes `i64[lo,hi]` to `i64` storage;
-range checks live in the concrete backends (C `kr_check_i64_range`,
-LLVM `@kr_check_i64_range`, emitted at conversions into a refined
-type). Generic templates never reach a backend: the checker
-monomorphizes to ordinary declarations and every backend skips
-the template declarations.
+diagnostic). KIR canonicalizes `i64[lo,hi]` to `i64` storage but
+carries the checks: lowering emits `checkrange` builtins at
+conversions into refined types (declarations, assignments, call
+arguments, returns, struct fields), and both backends implement
+them via `kr_check_i64_range`. Generic templates never reach a
+backend: the checker monomorphizes to ordinary declarations and
+every backend skips the template declarations.
+
+## Stage 5: code generation from KIR
+
+Both native backends now generate from the verified KIR module
+(`src/kirC.ts` for C, `src/kirLLVM.ts` for LLVM) rather than
+walking the AST. `emitC`/`emitLLVM` still re-check and run the
+KIR verification gate first (KRY0002), then lower and generate
+from the module; `emitCFromKir`/`emitLLVMFromKir` are the direct
+KIR entry points. The pre-Stage-5 AST-walking generators are
+retained dormant (`emitCLegacy` in `src/cbackend.ts`,
+`emitLLVMLegacy` in `src/llvm.ts`) until CI's native LLVM runs
+confirm the KIR-based emitter, then they will be deleted. LLVM
+concurrency remains KRY3102 in both generators.
 The conformance corpus deliberately avoids depending on the
 divergent corners; new corpus cases must pass on every available
 backend.

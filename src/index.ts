@@ -15,6 +15,8 @@ export { interpret, interpretWithStats, runTests } from "./interpreter";
 export type { InterpretStats } from "./interpreter";
 export { emitLLVM } from "./llvm";
 export { emitC } from "./cbackend";
+export { emitCFromKir } from "./kirC";
+export { emitLLVMFromKir } from "./kirLLVM";
 export { lowerToKir, verifyKir, optimizeKir, printKir, KIR_VERSION } from "./kir";
 export type { KirModule, KirFunction, KirBlock, KirInstr, KirVerifyResult } from "./kir";
 export { formatProgram } from "./formatter";

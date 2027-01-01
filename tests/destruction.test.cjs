@@ -285,7 +285,7 @@ test('destruction: C backend emits owned-string frees', () => {
   assert.match(c, /typedef struct \{ const char \*ptr; size_t len; int owned; \} kr_string;/);
   assert.match(c, /kr_drop_string\(/);
   assert.match(c, /kr_drop_Outer\(/);
-  assert.match(kr.emitC(parse(C_PROGRAMS.sayTemps)), /kr_drop_string\(&kr_v_say_str_/);
+  assert.match(kr.emitC(parse(C_PROGRAMS.sayTemps)), /kr_drop_string\(&\(v\d+\)\)/); // Stage 5: KIR temps
 });
 
 test('destruction: C output matches the interpreter (ASan-clean where available)', { skip: !HAS_CC }, () => {
@@ -306,7 +306,7 @@ test('destruction: LLVM emits kr_drop helpers and owned flags', () => {
   assert.match(ir, /define void @kr_drop_string\(ptr %s\)/);
   assert.match(ir, /define void @kr_drop_Outer\(ptr %v\)/);
   assert.match(ir, /define void @kr_drop_Inner\(ptr %v\)/);
-  assert.match(ir, /i1 false, 2/); // string literal: not owned
+  assert.match(ir, /@\.kstr\d+ = private unnamed_addr constant/); assert.match(ir, /\.s1 = insertvalue %kr_string zeroinitializer, ptr %v\d+\.s0, 0/); // Stage 5: literal owned=0 via zeroinitializer
   assert.match(ir, /i1 true, 2/); // concatenation: owned
 });
 

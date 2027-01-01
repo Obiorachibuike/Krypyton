@@ -1,6 +1,7 @@
 import { Expr, FunctionDecl, Program, ResolvedType, Statement } from "./ast";
 import { arrayElemType, arrayLenOf, checkProgram, isArrayType, isRefinedInt, refinedBounds, refInfo, underlyingType } from "./semantic";
-import { assertKirVerified } from "./kir";
+import { assertKirVerified, lowerToKir } from "./kir";
+import { emitCFromKir } from "./kirC";
 
 /**
  * C11 backend for Krypton v0.5.1. See BACKENDS.md.
@@ -159,7 +160,7 @@ class CBuilder {
  * is a plain pointer copy, which is sound precisely because handles
  * are never freed or mutated through the pointer.
  */
-function chanImplLines(elem: string): string[] {
+export function chanImplLines(elem: string): string[] {
   const ct = elem === "i64" ? "long long" : elem === "f64" ? "double" : "bool";
   return [
     `typedef struct kr_chan_${elem} { pthread_mutex_t mu; pthread_cond_t not_empty; ${ct} *data; size_t head; size_t count; size_t cap; } kr_chan_${elem};`,
@@ -209,7 +210,7 @@ function chanImplLines(elem: string): string[] {
  * destruction idempotent. Out-of-range code-point indices abort
  * with a diagnostic.
  */
-function stringRuntimeLines(): string[] {
+export function stringRuntimeLines(): string[] {
   return [
     "static inline size_t kr_utf8_consumed(const char *p, size_t remaining) {",
     "  unsigned char c = (unsigned char)p[0];",
@@ -1142,6 +1143,16 @@ class CModule {
 export function emitC(program: Program, profile: "minimal" | "standard" = "standard"): string {
   checkProgram(program, { runtimeProfile: profile });
   assertKirVerified(program); // KIR gate: invalid IR never reaches codegen (KRY0002)
+  // Stage 5: C code is generated from verified KIR (see kirC.ts).
+  // The original AST-walking generator (emitCLegacy below) is
+  // retained dormant for reference during the transition.
+  return emitCFromKir(lowerToKir(program), profile);
+}
+
+/** Legacy AST-walking C generator (pre-Stage 5), retained dormant. */
+function emitCLegacy(program: Program, profile: "minimal" | "standard" = "standard"): string {
+  checkProgram(program, { runtimeProfile: profile });
+  assertKirVerified(program);
   const gen = new CModule();
   gen.registerTypes(program);
   const concreteFns = program.functions.filter((fn) => !fn.typeParams?.length);
@@ -1192,3 +1203,4 @@ export function emitC(program: Program, profile: "minimal" | "standard" = "stand
   ];
   return [...header, ...definitions, ...(definitions.length ? [""] : []), ...main, ""].join("\n");
 }
+void emitCLegacy;

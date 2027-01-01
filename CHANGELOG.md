@@ -1,10 +1,21 @@
 # Changelog
 
-## Unreleased — Stage 4: generics, Option/Result, refinements, capabilities
+## Unreleased — Stages 2–5: KIR, destruction, generics, KIR-based codegen
 
-Stages 2–4 of the compiler programme. Additive over 0.5.1: existing
+Stages 2–5 of the compiler programme. Additive over 0.5.1: existing
 programs keep their meaning; previously leaked native string
 allocations are now freed deterministically.
+
+- **Stage 5 — backends consume KIR**: `emitC` and `emitLLVM` now
+  generate from the verified KIR module (`src/kirC.ts`,
+  `src/kirLLVM.ts`; `emitCFromKir`/`emitLLVMFromKir` exported)
+  instead of walking the AST. KIR lowering emits `checkrange`
+  builtins at conversions into refined types, so range checks
+  live in the IR and both backends implement them from it. The
+  AST-based generators are retained dormant (`emitCLegacy` /
+  `emitLLVMLegacy`) until CI's native LLVM execution confirms
+  the KIR emitter, then will be removed. Tests:
+  `tests/stage5.test.cjs`.
 
 - **Generics** (`fn id<T>(x: T) -> T`, `struct Pair<T> { ... }`):
   type parameters on functions and structs, explicit
