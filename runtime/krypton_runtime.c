@@ -29,6 +29,11 @@
 typedef struct { const char *ptr; size_t len; int owned; } kr_string;
 
 kr_string kr_sha256_hex(kr_string input);
+/* Pointer-ABI form for LLVM IR callers: at 24 bytes kr_string is
+ * MEMORY-class in the SysV C ABI (stack + sret), which a bare LLVM
+ * declaration does not reproduce without byval/sret attributes.
+ * The _p form passes pointers, which both ABIs agree on. */
+void kr_sha256_hex_p(const kr_string *input, kr_string *out);
 long long kr_abs_i64(long long x);
 long long kr_min_i64(long long a, long long b);
 long long kr_max_i64(long long a, long long b);
@@ -147,4 +152,8 @@ kr_string kr_sha256_hex(kr_string input) {
         result.owned = 1;
         return result;
     }
+}
+
+void kr_sha256_hex_p(const kr_string *input, kr_string *out) {
+    *out = kr_sha256_hex(*input);
 }

@@ -797,7 +797,13 @@ class ModuleGen {
       }
       case "sha256": {
         const a = args[0].type === "string" ? args[0] : this.genExpr(b, { kind: "unary", operator: "*", operand: expr.args[0], line: expr.line, column: expr.column });
-        b.emit(`  ${out} = call %kr_string @kr_sha256_hex(%kr_string ${a.value})`);
+        // Pointer ABI (kr_sha256_hex_p): see kirLLVM.ts — by-value
+        // kr_string miscompiles across the C/LLVM boundary.
+        const inS = b.temp(); b.emit(`  ${inS} = alloca %kr_string`);
+        const outS = b.temp(); b.emit(`  ${outS} = alloca %kr_string`);
+        b.emit(`  store %kr_string ${a.value}, ptr ${inS}`);
+        b.emit(`  call void @kr_sha256_hex_p(ptr ${inS}, ptr ${outS})`);
+        b.emit(`  ${out} = load %kr_string, ptr ${outS}`);
         return { value: out, type: "string" };
       }
       case "send":
@@ -1461,7 +1467,7 @@ function emitLLVMLegacy(program: Program, profile: "minimal" | "standard" = "sta
     "declare double @fabs(double)",
     "declare void @abort()",
     "%kr_string = type { ptr, i64, i1 }",
-    ...(profile === "standard" ? ["declare %kr_string @kr_sha256_hex(%kr_string)"] : []),
+    ...(profile === "standard" ? ["declare void @kr_sha256_hex_p(ptr, ptr)"] : []),
     '@.fmt.int = private unnamed_addr constant [5 x i8] c"%ld\\0A\\00"',
     '@.fmt.double = private unnamed_addr constant [4 x i8] c"%g\\0A\\00"',
     '@.fmt.str = private unnamed_addr constant [4 x i8] c"%s\\0A\\00"',

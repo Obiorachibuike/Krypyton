@@ -537,6 +537,7 @@ class KirLLVMModule {
     const seenSlots = new Set<string>();
     let dropScratch = 0;
     const scratchFor = new Map<KirInstr, string>();
+    const shaScratch = new Map<KirInstr, [string, string]>();
     for (const block of fn.blocks) {
       for (const instr of block.instrs) {
         if (instr.op === "slot" && instr.slotType && !seenSlots.has(instr.name ?? "")) {
@@ -546,6 +547,9 @@ class KirLLVMModule {
         if (instr.op === "drop") {
           scratchFor.set(instr, `%ks${dropScratch++}`);
         }
+        if (instr.op === "builtin" && instr.name === "sha256") {
+          shaScratch.set(instr, [`%ks${dropScratch++}`, `%ks${dropScratch++}`]);
+        }
       }
     }
     const scratchAllocs: string[] = [];
@@ -553,6 +557,10 @@ class KirLLVMModule {
       for (const instr of block.instrs) {
         if (instr.op === "drop" && instr.resultType) {
           scratchAllocs.push(`  ${scratchFor.get(instr)} = alloca ${llType(instr.resultType)}`);
+        }
+        if (instr.op === "builtin" && instr.name === "sha256") {
+          const [inS, outS] = shaScratch.get(instr)!;
+          scratchAllocs.push(`  ${inS} = alloca %kr_string`, `  ${outS} = alloca %kr_string`);
         }
       }
     }
@@ -737,7 +745,7 @@ class KirLLVMModule {
             break;
           }
           case "builtin": {
-            this.genBuiltin(body, instr, res, args, typeOf, op);
+            this.genBuiltin(body, instr, res, args, typeOf, op, shaScratch);
             break;
           }
           case "br":
@@ -760,7 +768,7 @@ class KirLLVMModule {
     return lines;
   }
 
-  private genBuiltin(b: IrBuilder, instr: KirInstr, res: string, args: string[], typeOf: (id: number) => ResolvedType, op: (id: number) => string): void {
+  private genBuiltin(b: IrBuilder, instr: KirInstr, res: string, args: string[], typeOf: (id: number) => ResolvedType, op: (id: number) => string, shaScratch?: Map<KirInstr, [string, string]>): void {
     const name = instr.name ?? "";
     const a = (i: number): string => args[i];
     switch (name) {
@@ -779,9 +787,24 @@ class KirLLVMModule {
         b.emit(`  ${res} = call %kr_string @kr_str_slice(%kr_string ${a(0)}, i64 ${a(1)}, i64 ${end})`);
         return;
       }
-      case "sha256":
-        b.emit(`  ${res} = call %kr_string @kr_sha256_hex(%kr_string ${a(0)})`);
+      case "sha256": {
+        // Pointer ABI (kr_sha256_hex_p): a by-value kr_string across
+        // the C/LLVM boundary is MEMORY-class in SysV C but was
+        // register-passed by bare LLVM declarations (crash in CI).
+        const pair = shaScratch?.get(instr);
+        if (pair) {
+          b.emit(`  store %kr_string ${a(0)}, ptr ${pair[0]}`);
+          b.emit(`  call void @kr_sha256_hex_p(ptr ${pair[0]}, ptr ${pair[1]})`);
+          b.emit(`  ${res} = load %kr_string, ptr ${pair[1]}`);
+        } else {
+          const inS = b.temp(); b.emit(`  ${inS} = alloca %kr_string`);
+          const outS = b.temp(); b.emit(`  ${outS} = alloca %kr_string`);
+          b.emit(`  store %kr_string ${a(0)}, ptr ${inS}`);
+          b.emit(`  call void @kr_sha256_hex_p(ptr ${inS}, ptr ${outS})`);
+          b.emit(`  ${res} = load %kr_string, ptr ${outS}`);
+        }
         return;
+      }
       case "str_concat":
         b.emit(`  ${res} = call %kr_string @kr_str_concat(%kr_string ${a(0)}, %kr_string ${a(1)})`);
         return;
@@ -913,7 +936,7 @@ export function emitLLVMFromKir(mod: KirModule, profile: "minimal" | "standard" 
     "declare double @fabs(double)",
     "declare void @abort()",
     "%kr_string = type { ptr, i64, i1 }",
-    ...(profile === "standard" ? ["declare %kr_string @kr_sha256_hex(%kr_string)"] : []),
+    ...(profile === "standard" ? ["declare void @kr_sha256_hex_p(ptr, ptr)"] : []),
     '@.fmt.int = private unnamed_addr constant [5 x i8] c"%ld\\0A\\00"',
     '@.fmt.double = private unnamed_addr constant [4 x i8] c"%g\\0A\\00"',
     '@.fmt.str = private unnamed_addr constant [4 x i8] c"%s\\0A\\00"',
