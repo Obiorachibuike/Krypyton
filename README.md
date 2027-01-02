@@ -55,6 +55,28 @@ node dist/cli.js build examples/functions.kr --backend llvm -o functions
 ./functions
 ```
 
+## Website & documentation
+
+A React + Vite website (smooth client-side navigation between the
+landing page and the full illustrated documentation — variables,
+functions, types, ownership, generics, concurrency, CLI, backends,
+with runnable examples) lives in [`website/`](website/src/App.jsx):
+
+- Landing page: route `/` (`website/src/pages/Landing.jsx`)
+- Documentation: route `/docs` (`website/src/pages/Docs.jsx`)
+
+Preview locally:
+
+```bash
+cd website
+npm install
+npm run dev        # http://localhost:5173/  (docs at /docs)
+npm run build      # production build into website/dist/
+```
+
+Deployed builds rewrite all paths to `index.html` (see
+`website/vercel.json`), so `/` and `/docs` both work on any SPA host.
+
 ## Example
 
 ```krypton
