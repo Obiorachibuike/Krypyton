@@ -41,6 +41,9 @@ export default function Header() {
           <Link to="/#examples" onClick={close}>
             Examples
           </Link>
+          <Link to="/#roadmap" onClick={close}>
+            Roadmap
+          </Link>
           <NavLink to="/docs" onClick={close}>
             Documentation
           </NavLink>
