@@ -20,26 +20,32 @@ target design (profiles, architectures, staged milestones), see
    functions/types by checker monomorphization, built-in
    `Option<T>`/`Result<T, E>`, refinement-lite `i64[lo,hi]`, and
    `needs { ... }` capability declarations (transitively enforced,
-   `--capabilities` grant profile). Next: closures, traits,
+   `--capabilities` grant profile). Stage 6b: methods — `impl`
+   blocks for structs/enums (value/`&self`/`&mut self` receivers,
+   associated functions, generic impls) desugaring to plain calls,
+   plus built-in array methods (`sort`, `rotate`, `join`, …) and
+   string `len`/`is_empty`. Next: closures, traits (interfaces),
    dynamic collections.
 4. **Ownership/borrowing** — 🔶 v0.3: full move checking plus
    `&`/`&mut` borrowing with non-lexical regions and KRY4xxx
    rejections; spawn transfer rules (no cross-thread references).
    Stage 3: deterministic destruction of owned string/struct/array
    values (`drop(x)`, KRY4015; `owned` strings in both native
-   backends; KIR exactly-once drops). Remaining: runtime drop
-   flags (conditionally consumed values currently leak on untaken
-   paths), channel/spawn-pack freeing, reference struct fields,
-   closures over borrows.
+   backends; KIR exactly-once drops). Stage 6a: runtime drop
+   flags — conditionally consumed values are destroyed exactly
+   once on every path. Remaining: channel/spawn-pack freeing,
+   reference struct fields, closures over borrows.
 5. **Typed IR + optimisation** — ✅ Stage 2: KIR (`src/kir.ts`) with
    verifier, release optimiser (constant folding/CSE/DCE), text
    dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`.
    Stage 5: both native backends generate *from* KIR
    (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries refinement
    checks (`checkrange`). Legacy AST generators deleted after CI
-   native LLVM confirmed the KIR emitter. Next: liveness
-   analyses and native-output DCE (release mode through KIR),
-   removing the legacy generators.
+   native LLVM confirmed the KIR emitter. Stage 6a: `--opt
+   release` now runs the KIR optimiser (fold/CSE/DCE,
+   re-verified) before native code generation, and the legacy
+   generators were deleted. Next: liveness-based passes (e.g.
+   mem2reg-style slot promotion).
 6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub
    Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
    reference lowering awaits CI re-verification. Remaining:

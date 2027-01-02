@@ -112,7 +112,7 @@ say o.i.t;
   assert.equal(stats(`let s: string = "lit"; say s;`).drops, 1);
 });
 
-test('destruction: interpreter counts (branch merges mirror the static model)', () => {
+test('destruction: interpreter counts (branch merges destroy on every path)', () => {
   // consumed on both branches -> destroyed on both executions.
   assert.equal(stats(`
 fn f(c: bool) -> i64 {
@@ -123,8 +123,9 @@ fn f(c: bool) -> i64 {
 say f(true);
 say f(false);
 `).drops, 2);
-  // consumed only on the taken branch: destroyed there, leaked on
-  // the other path (static model, all engines agree).
+  // consumed only on the taken branch: destroyed there, and
+  // destroyed at the merge on the other path (Stage 6a runtime
+  // drop flags / dynamic merge — exactly once on every path).
   assert.equal(stats(`
 fn f(c: bool) -> i64 {
   let s: string = "a" + "b";
@@ -140,7 +141,7 @@ fn f(c: bool) -> i64 {
   return 1;
 }
 say f(false);
-`).drops, 0);
+`).drops, 1);
   // returning a variable on one path destroys the other locals there;
   // the fallthrough path destroys the returned variable's sibling.
   assert.deepEqual(stats(`

@@ -32,6 +32,15 @@
  * `drop(x)` built-in. The verifier rejects drops of Copy/reference
  * types, uses of a dropped value, and reads of a slot whose loaded
  * value was dropped earlier in the block.
+ *
+ * Runtime drop flags (Stage 6a): a value consumed on only some
+ * control paths (moved inside a taken branch, say) is still owned
+ * on the other paths, so compile-time liveness alone cannot decide
+ * destruction. Every droppable slot therefore carries a boolean
+ * flag slot (`<slot>$flag`): set when the slot gains a value,
+ * cleared when the value is moved out or destroyed. Scope-exit,
+ * overwrite, and pre-`ret` drops are guarded by the flag, making
+ * destruction exact on every path (and the sequence idempotent).
  */
 import { Expr, Program, ResolvedType, Statement } from "./ast";
 import { KryptonError } from "./token";
@@ -832,18 +841,59 @@ class Lowerer {
     }
   }
 
+  /** Flag slot paired with an owned slot (Stage 6a runtime drop
+   *  flags): `true` while the slot still owns its value. */
+  private flagSlotOf(e: ScopeEntry): string {
+    return `${e.slot}$flag`;
+  }
+
+  /** Record (clear) ownership in a slot's drop flag. */
+  private storeFlag(b: FnLower, e: ScopeEntry, value: boolean, loc: { line: number; column: number }): void {
+    const c = b.val("bool", { op: "const", args: [], constType: "bool", constValue: value ? "true" : "false" }, loc);
+    b.emit({ op: "store", args: [c.id], name: this.flagSlotOf(e), access: "write", loc });
+  }
+
+  /** Declare the drop-flag slot for a freshly bound droppable slot
+   *  and mark it owning. Call right after the slot's first store. */
+  private initFlag(b: FnLower, slot: string, loc: { line: number; column: number }): void {
+    b.emit({ op: "slot", args: [], name: `${slot}$flag`, slotType: "bool", loc });
+    const c = b.val("bool", { op: "const", args: [], constType: "bool", constValue: "true" }, loc);
+    b.emit({ op: "store", args: [c.id], name: `${slot}$flag`, access: "write", loc });
+  }
+
+  /**
+   * Guarded destruction of an owned slot (Stage 6a): the value may
+   * already have been consumed on this execution path (compile-time
+   * `live` is an AND over paths, so it cannot tell). Test the flag
+   * first; only the owning path loads and drops the value, then
+   * clears the flag so repeated passes stay idempotent. The value
+   * load lives in the drop block (not the flag-test block) so the
+   * verifier's block-local moved-slot tracking stays sound even
+   * when the move happened earlier in the same outer block.
+   */
   private dropSlotEntry(b: FnLower, e: ScopeEntry, loc: { line: number; column: number }): void {
+    if (b.isDead) return; // unreachable tail: a `ret` already destroyed everything
+    const flag = b.val("bool", { op: "load", args: [], name: this.flagSlotOf(e), access: "read" }, loc);
+    const dropL = b.freshLabel();
+    const nextL = b.freshLabel();
+    b.condBranch(flag, dropL, nextL, loc);
+    b.startBlock(dropL);
     const old = b.val(e.type, { op: "load", args: [], name: e.slot, access: "read" }, loc);
     b.emit({ op: "drop", args: [old.id], resultType: e.type, loc });
+    this.storeFlag(b, e, false, loc);
+    b.branchTo(nextL, loc);
+    b.startBlock(nextL);
     e.live = false;
   }
 
-  /** Destroy the current scope's live owned slots (reverse order). */
+  /** Destroy the current scope's owned slots (reverse order).
+   *  Drops are flag-guarded: a slot consumed on some paths still
+   *  owns its value on the others and must be destroyed there. */
   emitScopeDrops(b: FnLower, loc: { line: number; column: number }): void {
     const list = b.ownedLists[b.ownedLists.length - 1];
     for (let i = list.length - 1; i >= 0; i--) {
       const e = list[i];
-      if (e.live && this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
+      if (this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
     }
   }
 
@@ -855,7 +905,7 @@ class Lowerer {
       const list = b.ownedLists[s];
       for (let i = list.length - 1; i >= 0; i--) {
         const e = list[i];
-        if (e.live && this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
+        if (this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
       }
     }
   }
@@ -867,10 +917,11 @@ class Lowerer {
   }
 
   /** Destroy a variable slot's current value before it is overwritten
-   *  (no-op if the slot is already consumed or holds a Copy). */
+   *  (flag-guarded: a no-op at runtime if already consumed; skipped
+   *  entirely for Copy slots, which own nothing). */
   dropOldSlot(b: FnLower, name: string, loc: { line: number; column: number }): void {
     const e = b.lookup(name);
-    if (e && e.live && this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
+    if (e && this.isDroppable(e.type)) this.dropSlotEntry(b, e, loc);
   }
 
   // ---- branch ownership snapshots ----
@@ -918,6 +969,7 @@ class Lowerer {
       b.emit({ op: "slot", args: [], name: slot, slotType: p.type, loc: fn.params[params.length - 1] });
       b.emit({ op: "store", args: [checked], name: slot, access: "write", loc: fn.params[params.length - 1] });
       b.bind(p.name, { slot, type: p.type, live: this.isDroppable(p.type), refined: pBounds });
+      if (this.isDroppable(p.type)) this.initFlag(b, slot, fn.params[params.length - 1]);
     }
     this.lowerStmts(b, fn.body);
     this.finishFunction(b);
@@ -969,6 +1021,7 @@ class Lowerer {
         b.emit({ op: "store", args: [v.id], name: slot, access: "write", loc: stmt });
         this.consumeTemp(b, v.id); // ownership moved into the new slot
         b.bind(stmt.name, { slot, type, live: this.isDroppable(type), refined: declBounds ?? undefined });
+        if (this.isDroppable(type)) this.initFlag(b, slot, stmt);
         return true;
       }
       case "say": {
@@ -1083,6 +1136,8 @@ class Lowerer {
           if (armLive) b.branchTo(mergeL, arm);
           b.startBlock(afterL);
         }
+        const coveredCount = new Set(stmt.arms.filter((a) => a.pattern !== null).map((a) => a.pattern!.variant)).size;
+        const exhaustive = hasWildcard || coveredCount >= info.variants.length;
         const wild = stmt.arms.find((a) => a.pattern === null);
         if (wild) {
           this.restoreLive(b, before);
@@ -1094,13 +1149,21 @@ class Lowerer {
           if (wildLive) b.branchTo(mergeL, wild);
         } else {
           this.restoreLive(b, before);
-          armFlags.push(before); // exhaustive-without-wildcard edge (unreachable; identity)
+          armFlags.push(before); // no-match edge (unreachable when exhaustive; identity flags)
           b.branchTo(mergeL, stmt);
-          fallLive = true;
+          if (!exhaustive) fallLive = true;
         }
         this.mergeLive(b, armFlags);
         b.startBlock(mergeL);
-        const live = fallLive || !hasWildcard;
+        const live = fallLive || !exhaustive;
+        if (!live && !hasWildcard) {
+          // Exhaustive match whose arms all return: the no-match edge
+          // into the merge is semantically unreachable, but the block
+          // must exist and end with a terminator. A self-loop keeps
+          // the verifier's block discipline without inventing a dummy
+          // return value; execution can never reach it.
+          b.emit({ op: "br", args: [], targets: [mergeL], loc: stmt });
+        }
         b.setDead(!live);
         return live;
       }
@@ -1128,6 +1191,7 @@ class Lowerer {
         this.writePlace(b, target, checkedId, stmt);
         const e = b.lookup(target.name);
         if (e) e.live = this.isDroppable(e.type);
+        if (e && this.isDroppable(e.type)) this.storeFlag(b, e, true, stmt);
       } else {
         const place = this.lowerPlace(b, target, true);
         if (this.isDroppable(place.pointee)) {
@@ -1307,11 +1371,14 @@ class Lowerer {
       const s = this.slotOf(b, expr.name);
       const access: KirAccess = moveCtx && !this.isCopy(s.type) ? "move" : "read";
       const v = b.val(s.type, { op: "load", args: [], name: s.slot, access }, expr);
-      // A move transfers ownership out of the slot: it no longer
-      // owns a value to destroy at scope exit.
+      // A move transfers ownership out of the slot: clear the drop
+      // flag so a later guarded scope-exit drop skips this path
+      // (on paths where the move did not execute, the flag stays
+      // set and the value is destroyed there).
       if (access === "move") {
         const e = b.lookup(expr.name);
         if (e) e.live = false;
+        if (e && this.isDroppable(e.type)) this.storeFlag(b, e, false, expr);
       }
       return v;
     }
@@ -1327,6 +1394,7 @@ class Lowerer {
       // must not be destroyed here.
       if (obj0.type === obj.type) {
         b.trackTempSlot(slot, obj.type, this.isDroppable(obj.type));
+        if (this.isDroppable(obj.type)) this.initFlag(b, slot, expr);
         this.consumeTemp(b, obj0.id);
       }
       const base = b.val(`&${obj.type}`, { op: "addr", symbol: "slot", args: [], name: slot, access: "read" }, expr);
@@ -1409,6 +1477,7 @@ class Lowerer {
         b.emit({ op: "store", args: [obj.id], name: slot, access: "write", loc: expr });
         if (obj0.type === obj.type) {
           b.trackTempSlot(slot, obj.type, this.isDroppable(obj.type));
+          if (this.isDroppable(obj.type)) this.initFlag(b, slot, expr);
           this.consumeTemp(b, obj0.id);
         }
         const base = b.val(`&${obj.type}`, { op: "addr", symbol: "slot", args: [], name: slot, access: "read" }, expr);
@@ -1466,6 +1535,9 @@ class Lowerer {
         const elem = this.resolve(expr.elem);
         return this.fresh(b, b.val(`chan:${elem}`, { op: "builtin", name: "chan_create", args: [], constValue: elem }, expr));
       }
+      case "methodCall":
+        // Unreachable: the checker desugars method calls to plain calls.
+        throw new Error("internal error: methodCall reached KIR lowering without checker desugaring");
     }
   }
 
@@ -1653,6 +1725,36 @@ export function assertKirVerified(program: Program): KirModule {
     );
   }
   return mod;
+}
+
+/**
+ * Lower, verify, and (for `release`) optimise + re-verify. This is
+ * the single gate every native backend goes through: unoptimised
+ * KIR for `debug`, constant-folded/CSE'd/DCE'd KIR for `release`
+ * (machine-code optimisation to `-O2` still happens in Clang; the
+ * KIR passes remove dead pure work before code generation, and the
+ * re-verification guarantees the optimiser cannot smuggle invalid
+ * IR into a backend).
+ */
+export function lowerCheckedKir(program: Program, optimization: "debug" | "release" = "debug"): KirModule {
+  const mod = lowerToKir(program);
+  const verdict = verifyKir(mod);
+  if (!verdict.ok) {
+    throw new KryptonError(
+      `Internal compiler error: KIR verification failed (${verdict.errors[0] ?? "unknown"})`,
+      1, 1, "KRY0002",
+    );
+  }
+  if (optimization !== "release") return mod;
+  const optimized = optimizeKir(mod);
+  const optVerdict = verifyKir(optimized);
+  if (!optVerdict.ok) {
+    throw new KryptonError(
+      `Internal compiler error: KIR verification failed after optimisation (${optVerdict.errors[0] ?? "unknown"})`,
+      1, 1, "KRY0002",
+    );
+  }
+  return optimized;
 }
 
 // ---------------------------------------------------------------------------

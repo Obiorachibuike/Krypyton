@@ -33,6 +33,7 @@ function exprText(expr: Expr, parentPrecedence = 0): string {
     case "bool": return expr.value ? "true" : "false";
     case "variable": return expr.name;
     case "call": return `${expr.callee}${expr.typeArgs?.length ? `<${expr.typeArgs.join(", ")}>` : ""}(${expr.args.map((a) => exprText(a)).join(", ")})`;
+    case "methodCall": return `${exprText(expr.receiver, 8)}.${expr.name}(${expr.args.map((a) => exprText(a)).join(", ")})`;
     case "spawn": return `spawn ${expr.name}${expr.typeArgs?.length ? `<${expr.typeArgs.join(", ")}>` : ""}(${expr.args.map((a) => exprText(a)).join(", ")})`;
     case "chanCreate": return `chan<${expr.elem}>()`;
     case "field": return `${exprText(expr.object, 8)}.${expr.name}`;
@@ -116,6 +117,7 @@ function stmtText(stmt: Statement, indent: number, lines: string[]): void {
 
 export function formatProgram(program: Program): string {
   const lines: string[] = [];
+  const impls = program.impls ?? [];
   for (const imp of program.imports) lines.push(`import ${quote(imp.path)};`);
   if (program.imports.length && (program.structs.length || program.enums.length || program.functions.length || program.statements.length)) {
     lines.push("");
@@ -131,7 +133,27 @@ export function formatProgram(program: Program): string {
     if (i > 0) lines.push("");
     lines.push(`enum ${e.name} { ${e.variants.map((v) => v.name).join(", ")} }`);
   });
-  if (program.enums.length && program.functions.length) lines.push("");
+  if (program.enums.length && (impls.length || program.functions.length)) lines.push("");
+  impls.forEach((im, i) => {
+    if (i > 0) lines.push("");
+    const tps = im.typeParams?.length ? `<${im.typeParams.map((p) => p.name).join(", ")}>` : "";
+    lines.push(`impl ${im.typeName}${tps} {`);
+    for (const m of im.methods) {
+      const recv = m.receiver === "value" ? "self" : m.receiver === "shared" ? "&self" : m.receiver === "mut" ? "&mut self" : "";
+      const ps = m.params.map((p) => `${p.name}: ${p.type.name}`).join(", ");
+      const allParams = recv ? (ps ? `${recv}, ${ps}` : recv) : ps;
+      const ret = m.returnType.name === "void" ? "" : ` -> ${m.returnType.name}`;
+      const mtps = m.typeParams?.length ? `<${m.typeParams.map((p) => p.name).join(", ")}>` : "";
+      const needs = m.needs !== undefined
+        ? (m.needs.length ? ` needs { ${m.needs.map((n) => n.name).join(", ")} }` : ` needs { }`)
+        : "";
+      lines.push(`  fn ${m.name}${mtps}(${allParams})${ret}${needs} {`);
+      for (const s of m.body) stmtText(s, 2, lines);
+      lines.push("  }");
+    }
+    lines.push("}");
+  });
+  if (impls.length && program.functions.length) lines.push("");
   program.functions.forEach((fn, index) => {
     if (index > 0) lines.push("");
     const params = fn.params.map((p) => `${p.name}: ${p.type.name}`).join(", ");

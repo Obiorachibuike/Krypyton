@@ -1,6 +1,6 @@
 import { Program } from "./ast";
 import { checkProgram } from "./semantic";
-import { assertKirVerified, lowerToKir } from "./kir";
+import { lowerCheckedKir } from "./kir";
 import { emitCFromKir } from "./kirC";
 
 /**
@@ -10,10 +10,16 @@ import { emitCFromKir } from "./kirC";
  * the KIR generator reuses. See BACKENDS.md.
  */
 
-export function emitC(program: Program, profile: "minimal" | "standard" = "standard"): string {
+export function emitC(
+  program: Program,
+  profile: "minimal" | "standard" = "standard",
+  optimization: "debug" | "release" = "debug",
+): string {
   checkProgram(program, { runtimeProfile: profile });
-  assertKirVerified(program); // KIR gate: invalid IR never reaches codegen (KRY0002)
-  return emitCFromKir(lowerToKir(program), profile);
+  // KIR gate: invalid IR never reaches codegen (KRY0002). `release`
+  // additionally runs the KIR optimiser (and re-verifies) before C
+  // generation; Clang -O2 finishes the job at build time.
+  return emitCFromKir(lowerCheckedKir(program, optimization), profile);
 }
 
 export function chanImplLines(elem: string): string[] {

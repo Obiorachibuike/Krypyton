@@ -35,11 +35,11 @@ channels (§9).
   syntax. `spawn` may not be used as an identifier.
 - Semicolons are optional statement terminators.
 
-## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4, ‡ = added in v0.5.1, § = added in Stage 4)
+## 3. Grammar (EBNF; * = added in v0.3, † = added in v0.4, ‡ = added in v0.5.1, § = added in Stage 4, ¶ = added in Stage 6b)
 
 ```ebnf
 program       = { declaration | statement } EOF ;
-declaration   = functionDecl | structDecl* | enumDecl* | importDecl* ;
+declaration   = functionDecl | structDecl* | enumDecl* | implDecl¶ | importDecl* ;
 functionDecl§ = "fn" identifier [ "<" identifier { "," identifier } ">" ]
                 "(" [ param { "," param } ] ")"
                 [ "->" type ] [ "needs" "{" [ cap { "," cap } ] "}" ] block ;
@@ -48,6 +48,12 @@ structDecl*§  = "struct" identifier [ "<" identifier { "," identifier } ">" ]
                 "{" field { "," field } "}" ;
 enumDecl*     = "enum" identifier "{" variant { "," variant } "}" ;
 importDecl*   = "import" string ";" ;
+implDecl¶       = "impl" [ "<" identifier { "," identifier } ">" ] identifier
+                  [ "<" identifier { "," identifier } ">" ] "{" methodDecl { methodDecl } "}" ;
+methodDecl¶     = "fn" identifier
+                  { "(" ")" | "(" receiver ")" | "(" param { "," param } ")" }
+                  [ "->" type ] [ "needs" "{" [ cap { "," cap } ] "}" ] block ;
+receiver¶       = "self" | "&" "self" | "&mut" "self" ;
 statement     = declarationStmt | sayStmt | assignment | callStmt
               | ifStmt | whileStmt | returnStmt | matchStmt* | block ;
 declarationStmt = ("let" | "const") identifier [ ":" type ] "=" expr [";"] ;
@@ -73,7 +79,7 @@ additive      = multiplicative { ("+"|"-") multiplicative } ;
 multiplicative= unary { ("*"|"/"|"%") unary } ;
 unary         = ("-" | "!" | "*") unary | borrow | postfix ;
 borrow*       = ("&" | "&mut") unary ;   (* operand must be a place *)
-postfix       = primary { "." identifier | "[" expr "]"† | "(" [ expr { "," expr } ] ")" } ;
+postfix       = primary { "." identifier [ "(" [ expr { "," expr } ] ")" ]¶ | "[" expr "]"† | "(" [ expr { "," expr } ] ")" } ;
 primary       = number | string | "true" | "false" | identifier
               | structLiteral* | spawnExpr* | chanCreate* | arrayLiteral† | "(" expr ")" ;
 arrayLiteral† = "[" expr { "," expr } "]" ;
@@ -83,7 +89,10 @@ spawnExpr*    = "spawn" identifier "(" [ expr { "," expr } ] ")" ;
 chanCreate*   = "chan" "<" type ">" "(" ")" ;
 ```
 
-Only named functions (user `fn`s or built-ins) can be called.
+Only named functions (user `fn`s or built-ins) and methods can be called; a
+postfix `.name(args)` after any receiver expression is a *method call*
+(§6.4) and desugars before running/compile time, so the text above does
+not limit what `(` may follow a `.`.
 Functions, structs, and enums exist only at the top level. The name
 `main` is reserved for the synthesized program entry point and
 cannot be declared as a function; `task` is reserved as a type name
@@ -201,6 +210,47 @@ a Copy type).
   accepted). Matches must be exhaustive unless a wildcard arm is
   present (KRY3028); duplicate arms are KRY3027.
 
+### 6.4 Methods (Stage 6b)¶
+
+- `impl Type { fn m(self) ... fn n(&self) ... fn o(&mut self) ...
+  fn make(...) -> Type { ... } }` declares methods and associated
+  functions on a struct or enum type. `impl`/`self` are contextual
+  keywords (ordinary identifiers elsewhere). Generic impls repeat
+  the type parameters: `impl Pair<T> { ... }` (KRY3003 on mismatch;
+  an impl for a generic type that omits them is KRY3002). Methods may
+  declare their own type parameters, `needs { ... }` capability
+  clauses, and are monomorphized like generic functions.
+- Call form: `value.method(args)`. The receiver kind decides how
+  the value is passed: `self` moves it (KRY4001 on later use),
+  `&self` borrows it shared, `&mut self` borrows it mutably —
+  retuning `&mut Self` enables chaining (`c.inc().inc()`), with
+  hand-checked reborrows. Calls on reference variables auto-deref
+  (`r.get()`), associated functions are called on the type
+  (`Person.new(...)`) and misdirected calls are KRY3022 with a
+  hint, and a bare `value.method` (no call) also hints at the call
+  form. Duplicate methods are KRY3017; `impl` for an unknown type
+  is KRY3002.
+- Semantically a method is an ordinary function whose first
+  parameter is the receiver (`Person__greet`); the checker rewrites
+  every method call to a plain call, so the interpreter, KIR, and
+  both backends see no new node kind. Methods on an enum may
+  `match self` even under `&self` receivers.
+- **Array methods** (built in, on `[T; N]`): `len()`, `is_empty()`,
+  `contains(x)`, `index_of(x)` (−1 when absent), `count(x)`,
+  `first()`/`last()` → `Option<T>`, `sum()` (i64/f64), `min()`/`max()`
+  → `Option<T>` (i64/f64), `reverse()` (new array), `join(sep)`
+  (`[string; N]` only), and the `&mut` methods `fill(x)` (Copy
+  elements only — strings are rejected KRY3002), `swap(i, j)`,
+  `sort()` (i64/f64, selection sort), and `rotate(k)` (left
+  rotation, `k` normalized mod N; invented for Stage 6b). Element
+  constraints are checked per method (KRY3002); arrays of
+  type-parameter elements have no methods (KRY3002 — use the `len`
+  builtin). Receivers may be any place or temporary expression:
+  `grid[0].sum()`, `self.scores.sum()`.
+- **String methods**: `len()`, `is_empty()`. A string literal
+  receiver is rejected (KRY4013 — bind it to a variable first) so
+  no method borrows a temporary.
+
 ## 7. Ownership and borrowing (summary)
 
 Full rules: [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md).
@@ -222,6 +272,11 @@ Full rules: [OWNERSHIP-AND-BORROWING.md](OWNERSHIP-AND-BORROWING.md).
   reference to a local is a dangling reference (KRY4010). Borrowing
   a reference variable itself is rejected — use `&*r` to reborrow
   its pointee (KRY4013).
+- **Method receivers** follow exactly these rules: `self` moves,
+  `&self` shares, `&mut self` mutably borrows (KRY4007 through
+  shared references, KRY4001 after a by-value call). Array `&mut`
+  methods (`sort`/`fill`/`swap`/`rotate`) obey the same rules on
+  any place receiver.
 - **Places**: assignment and borrowing targets are variables, field
   chains, and dereferences (`*r`). Rebinding a reference variable
   (`r = &other;`) writes the variable itself and is allowed; writing
@@ -345,7 +400,10 @@ casts `i64`/`f64`, the concurrency built-ins `send`, `recv`,
 syntax), and the `Option`/`Result` built-ins `some`, `none`, `ok`,
 `err`, `isSome`, `isNone`, `isOk`, `isErr`, `unwrapOr` (§4.1). `drop(x)` destroys an owning value in place and consumes
 the variable/place (KRY4015 when the argument owns nothing).
-User code cannot redefine built-ins (KRY3017). See
+User code cannot redefine built-ins (KRY3017). Array and string
+*methods* (§6.4) are built in the same sense and cannot be shadowed
+by an `impl` named `len`/`sort`/… on an array type (there is no such
+syntax — `impl` targets named types only). See
 STANDARD-LIBRARY.md. `sha256` and all concurrency built-ins require
 the standard runtime profile (KRY3101 under `--runtime minimal`).
 
@@ -353,6 +411,7 @@ the standard runtime profile (KRY3101 under `--runtime minimal`).
 
 Closures, dynamic collections (vectors/maps/sets beyond
 fixed-size arrays), reference-typed struct fields, string/other
-channel element types, iterators, trait-like interfaces, FFI
+channel element types, iterators, trait-like interfaces (methods
+via `impl` landed in Stage 6b; traits remain), FFI
 `unsafe` blocks, WebAssembly and smart-contract targets.
 Ordering and details: ROADMAP.md.

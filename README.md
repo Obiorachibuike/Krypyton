@@ -17,15 +17,19 @@ execution profiles, never separate dialects.
 > dangling references, and cross-thread references), fixed-size
 > arrays with bounds-checked indexing, generics by monomorphization
 > with built-in `Option`/`Result`, refinement-lite bounded integers,
-> `needs { ... }` capability declarations, file modules
+> `needs { ... }` capability declarations, methods via `impl` blocks
+on structs and enums (value/`&self`/`&mut self` receivers, associated
+functions like `Person.new(...)`, generic impls) plus built-in array
+methods (`sort`, `rotate`, `join`, `sum`, `contains`, …) and string
+`len`/`is_empty`, file modules
 > (`import`), an interpreter, two native backends (C verified with GCC
 > in the development sandbox including thread-based concurrency; LLVM
 > verified natively in CI for both v0.2 and v0.3), minimal/standard
 > runtime profiles, a small standard library
 > of built-ins (including SHA-256 and channels), a local-path package
 > manager, an LSP server, and CLI tooling for check/run/build/test/
-> fmt/lint/new/add/remove/update/audit/lsp. Generics, closures,
-> dynamic collections, drop/free semantics, networking, a package registry,
+> fmt/lint/new/add/remove/update/audit/lsp. Closures,
+> dynamic collections, networking, a package registry,
 > blockchain nodes, smart-contract compilation, and the Cranelift
 > backend are **planned, not implemented** (concurrency on the LLVM
 > backend is rejected with KRY3102 for now). See
@@ -104,8 +108,10 @@ say sum_to(100);
 Language summary: `let`/`const` declarations with optional type
 annotations (`i64`, `f64`, `string`, `bool`, struct/enum names,
 references `&T`/`&mut T`, `chan<T>`, `task`; legacy `number` is still
-accepted in `let` annotations), top-level `fn`/`struct`/`enum`
-declarations with calls and recursion, `if`/`else`, `while`,
+accepted in `let` annotations), top-level `fn`/`struct`/`enum` declarations with calls and recursion,
+`impl` method blocks (`fn m(&self)`, `fn n(&mut self)`, associated
+functions) and method calls `value.method(args)` on structs, enums,
+arrays, and strings, `if`/`else`, `while`,
 assignment and compound assignment to places (variables, fields,
 `*r`), `match` over enums, comparisons and short-circuit logical
 operators, explicit casts `i64(x)`/`f64(x)`, the `say` output
@@ -188,8 +194,8 @@ CHANGELOG.md).
   run on a machine that has them.
 
 Do not claim Rust-level memory safety or performance for Krypton:
-deterministic destruction covers owned string/struct/array values,
-but channels and spawn packs still leak natively and values
-consumed on only some paths leak on the others (see
-OWNERSHIP-AND-BORROWING.md); and no comparative Rust/C/Go benchmark
-has been run yet.
+deterministic destruction covers owned string/struct/array values
+(runtime drop flags destroy conditionally consumed values exactly
+once on every path), but channels and spawn packs still leak
+natively (see OWNERSHIP-AND-BORROWING.md); and no comparative
+Rust/C/Go benchmark has been run yet.

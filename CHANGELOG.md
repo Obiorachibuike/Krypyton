@@ -1,10 +1,47 @@
 # Changelog
 
-## Unreleased — Stages 2–5: KIR, destruction, generics, KIR-based codegen
+## Unreleased — Stages 2–6b: KIR, destruction, generics, KIR-based codegen, drop flags, methods
 
-Stages 2–5 of the compiler programme. Additive over 0.5.1: existing
+Stages 2–6a of the compiler programme. Additive over 0.5.1: existing
 programs keep their meaning; previously leaked native string
 allocations are now freed deterministically.
+
+- **Stage 6b — methods (OOP) and built-in array/string methods**:
+  `impl Type { fn m(self) ... fn n(&self) ... fn o(&mut self) ...
+  fn new(...) -> Type { ... } }` declares methods and associated
+  functions on structs and enums (generic impls `impl Pair<T>`
+  included). The checker desugars every method call to a plain call
+  of a synthesized `Type__name` function — receiver move/borrow/
+  reborrow per receiver kind, chaining via `&mut Self` returns
+  hand-checked — so the interpreter, KIR, and both native backends
+  execute ordinary calls with no method awareness. Errors: KRY3022
+  unknown method (lists available methods; distinguishes associated
+  vs instance forms), KRY3017 duplicate method, KRY3002/KRY3003 impl
+  misuse. Built-in array methods on `[T; N]`: `len`, `is_empty`,
+  `contains`, `index_of`, `count`, `first`/`last` (→ `Option<T>`),
+  `sum`, `min`/`max` (→ `Option<T>`), `reverse`, `join`
+  (`[string; N]`), `fill` (Copy elements), `swap`, `sort`, and the
+  invented `rotate(k)` (left rotation, negative `k` normalized);
+  string methods `len()`/`is_empty()`. Formatter support, plus a
+  fix for a pre-existing KIR bug where exhaustive all-returning
+  `match`es failed verification. Tests: `tests/methods.test.cjs`
+  (21 tests, incl. native C/LLVM conformance).
+
+- **Stage 6a — runtime drop flags + release optimisation through KIR**:
+  a value consumed on only some control paths no longer leaks
+  anywhere. Every droppable KIR slot carries a boolean ownership
+  flag (`<slot>$flag`); binding a value sets it, moving/destroying
+  clears it, and scope-exit, overwrite, and pre-`ret` drops are
+  guarded by it, so destruction is exact (and idempotent) on every
+  path. The interpreter mirrors this dynamically (`applyMovedAfter`
+  destroys still-owned values at branch merges instead of
+  tombstoning them). `--opt release` now also runs the KIR
+  optimiser (constant folding/CSE/DCE, re-verified — KRY0002 if the
+  optimiser ever produced invalid IR) before C/LLVM generation in
+  `build`, `emit-c`, and `emit-llvm`, not just `emit-kir`; Clang
+  `-O2` still applies at build time. Remaining destruction gaps:
+  channels/spawn packs natively and nested-expression temporaries.
+  Tests: `tests/stage6a.test.cjs` (incl. ASan/LSan leak checks).
 
 - **Stage 5 — backends consume KIR**: `emitC` and `emitLLVM` now
   generate from the verified KIR module (`src/kirC.ts`,
@@ -67,13 +104,11 @@ allocations are now freed deterministically.
   dropped afterwards cannot dangle. Destroying a Copy value, a
   reference, or `void` with `drop()` is KRY4015; use-after-drop/move
   remains KRY4001.
-- **Static branch semantics**: consumption is flow-sensitive.
-  A value consumed on some but not all falling-through paths is
-  destroyed on the consuming paths and leaks on the others (no
-  runtime drop flags yet) — consume on every path (or return it)
-  for guaranteed destruction. All engines implement the same merge:
-  a variable owns its value afterwards only if it does so on every
-  falling-through path.
+- **Branch semantics**: consumption is flow-sensitive. A value
+  consumed on some but not all falling-through paths is destroyed
+  exactly once on every path (Stage 6a runtime drop flags, above).
+  The checker still forbids *using* a value afterwards if it was
+  moved on any path, even though destruction is exact.
 - **Observability**: `interpretWithStats()` reports the number of
   heap values destroyed (`tests/destruction.test.cjs`); the KIR
   verifier enforces exactly-once drops statically. Transient

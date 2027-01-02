@@ -12,14 +12,14 @@ export interface NativeBackend { readonly name: BackendName; emit(program: Progr
 export class LLVMBackend implements NativeBackend {
   readonly name = "llvm" as const;
   emit(program: Program, options: BuildOptions): BackendArtifact {
-    return { backend: this.name, format: "llvm-ir", contents: emitLLVM(program, options.runtime) };
+    return { backend: this.name, format: "llvm-ir", contents: emitLLVM(program, options.runtime, options.optimization) };
   }
 }
 
 export class CBackend implements NativeBackend {
   readonly name = "c" as const;
   emit(program: Program, options: BuildOptions): BackendArtifact {
-    return { backend: this.name, format: "c-source", contents: emitC(program, options.runtime) };
+    return { backend: this.name, format: "c-source", contents: emitC(program, options.runtime, options.optimization) };
   }
 }
 

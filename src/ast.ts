@@ -38,6 +38,7 @@ export type Expr =
   | { kind: "structLiteral"; typeName: string; fields: { name: string; value: Expr; line: number; column: number }[]; typeArgs?: ResolvedType[]; line: number; column: number }
   | { kind: "binary"; operator: BinaryOperator; left: Expr; right: Expr; line: number; column: number }
   | { kind: "call"; callee: string; args: Expr[]; typeArgs?: ResolvedType[]; line: number; column: number }
+  | { kind: "methodCall"; receiver: Expr; name: string; args: Expr[]; line: number; column: number }
   | { kind: "index"; object: Expr; index: Expr; line: number; column: number }
   | { kind: "arrayLiteral"; elements: Expr[]; line: number; column: number }
   | { kind: "spawn"; name: string; args: Expr[]; typeArgs?: ResolvedType[]; line: number; column: number }
@@ -120,10 +121,41 @@ export interface ImportDecl {
   column: number;
 }
 
+/** How a method receives its object (Stage 6b): by value (`self`),
+ *  shared borrow (`&self`), mutable borrow (`&mut self`), or not at
+ *  all (associated function, called as `TypeName.method(...)`). */
+export type ReceiverKind = "value" | "shared" | "mut" | "assoc";
+
+/** A method declared inside an `impl` block. The receiver is kept
+ *  separate from `params`; the checker synthesises the real first
+ *  parameter (`self`) when registering the method. */
+export interface MethodDecl {
+  name: string;
+  receiver: ReceiverKind;
+  typeParams?: { name: string; line: number; column: number }[];
+  params: Parameter[];
+  returnType: TypeRef;
+  needs?: CapabilityNeed[];
+  body: Statement[];
+  line: number;
+  column: number;
+}
+
+/** `impl TypeName<T> { ... }` — methods for a struct or enum. */
+export interface ImplDecl {
+  typeName: string;
+  typeParams?: { name: string; line: number; column: number }[];
+  methods: MethodDecl[];
+  line: number;
+  column: number;
+}
+
 export interface Program {
   functions: FunctionDecl[];
   structs: StructDecl[];
   enums: EnumDecl[];
+  /** `impl` blocks (Stage 6b); optional for hand-built programs. */
+  impls?: ImplDecl[];
   imports: ImportDecl[];
   statements: Statement[];
 }

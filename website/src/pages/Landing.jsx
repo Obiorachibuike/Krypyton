@@ -116,6 +116,21 @@ const FEATURES = [
     ),
   },
   {
+    icon: "🧩",
+    title: "Methods & impl blocks",
+    body: (
+      <>
+        Object-oriented style, systems discipline:{" "}
+        <code>impl Person {"{ fn greet(&amp;self) ..."}</code> with{" "}
+        <code>self</code> / <code>&amp;self</code> /{" "}
+        <code>&amp;mut self</code> receivers, associated constructors like{" "}
+        <code>Person.new(...)</code> — plus built-in array methods (
+        <code>sum</code>, <code>sort</code>, <code>join</code>, the invented{" "}
+        <code>rotate</code>) that obey the same borrow rules.
+      </>
+    ),
+  },
+  {
     icon: "🎯",
     title: "Refinement-lite integers",
     body: (
@@ -383,9 +398,9 @@ export default function Landing() {
                 Cranelift backend is a frozen protocol with a scaffold helper.
               </li>
               <li>
-                Destruction is deterministic for strings/structs/arrays, but
-                values consumed on only some paths can still leak (runtime drop
-                flags are planned).
+                Destruction is deterministic for strings/structs/arrays —
+                runtime drop flags destroy conditionally consumed values
+                exactly once on every path.
               </li>
             </ul>
             <p style={{ margin: "16px 0 0" }}>

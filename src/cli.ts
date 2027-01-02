@@ -11,7 +11,7 @@ import { loadProgramFromFile, readSourceText } from "./loader";
 import { runLsp } from "./lsp";
 import { tokenize } from "./lexer";
 import { emitLLVM } from "./llvm";
-import { assertKirVerified, optimizeKir, printKir } from "./kir";
+import { lowerCheckedKir, printKir } from "./kir";
 import { packageCommand } from "./package";
 import { Parser } from "./parser";
 import { checkProgramDetailed, KNOWN_CAPABILITIES } from "./semantic";
@@ -251,22 +251,21 @@ function main(): void {
     case "emit-llvm": {
       const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.ll`;
-      writeFileSync(output, emitLLVM(program, args.runtime));
+      writeFileSync(output, emitLLVM(program, args.runtime, args.opt));
       console.log(`LLVM IR written to ${output}`);
       return;
     }
     case "emit-c": {
       const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.c`;
-      writeFileSync(output, emitC(program, args.runtime));
+      writeFileSync(output, emitC(program, args.runtime, args.opt));
       console.log(`C source written to ${output}`);
       return;
     }
     case "emit-kir": {
       const { program } = loadProgram(file, true, args.runtime, args.capabilities);
       const output = args.output ?? `${file}.kir`;
-      let mod = assertKirVerified(program);
-      if (args.opt === "release") mod = optimizeKir(mod);
+      const mod = lowerCheckedKir(program, args.opt);
       writeFileSync(output, printKir(mod));
       console.log(`KIR written to ${output}`);
       return;
