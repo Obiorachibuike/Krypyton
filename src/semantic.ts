@@ -1,5 +1,5 @@
 import {
-  Expr, FunctionDecl, Program, ResolvedType, Statement, TypeRef,
+  Expr, FunctionDecl, Program, ReceiverKind, ResolvedType, Statement, TypeRef,
 } from "./ast";
 import { KryptonError } from "./token";
 
@@ -65,6 +65,30 @@ interface FnSig {
   line: number;
   column: number;
 }
+
+/** Built-in array methods (Stage 6b): receiver kind + the element
+ *  constraint enforced before a concrete clone is synthesized.
+ *  `len`/`is_empty` also exist for strings (see ensureStringMethod). */
+const ARRAY_METHODS: Record<string, { kind: "shared" | "mut"; needs: "any" | "eq" | "copy" | "num" | "string" }> = {
+  len: { kind: "shared", needs: "any" },
+  is_empty: { kind: "shared", needs: "any" },
+  contains: { kind: "shared", needs: "eq" },
+  index_of: { kind: "shared", needs: "eq" },
+  count: { kind: "shared", needs: "eq" },
+  first: { kind: "shared", needs: "copy" },
+  last: { kind: "shared", needs: "copy" },
+  sum: { kind: "shared", needs: "num" },
+  min: { kind: "shared", needs: "num" },
+  max: { kind: "shared", needs: "num" },
+  reverse: { kind: "shared", needs: "copy" },
+  join: { kind: "shared", needs: "string" },
+  fill: { kind: "mut", needs: "copy" },
+  swap: { kind: "mut", needs: "copy" },
+  sort: { kind: "mut", needs: "num" },
+  rotate: { kind: "mut", needs: "copy" },
+};
+const ARRAY_METHOD_NAMES = Object.keys(ARRAY_METHODS);
+const STRING_METHOD_NAMES = ["len", "is_empty"];
 
 interface BorrowRecord {
   root: Symbol | null;
@@ -255,6 +279,9 @@ class Checker {
   private effectiveCaps = new Map<string, Set<string>>();
   /** Materialized generic clones: key -> clone function name. */
   private cloneKeys = new Map<string, string>();
+  /** Method registry (Stage 6b): type/template name -> method name ->
+   *  the synthesized function (`Type__name`) + receiver kind. */
+  private methods = new Map<string, Map<string, { fnName: string; receiverKind: ReceiverKind }>>();
   private synthInProgress = new Set<string>();
 
   constructor(
@@ -274,6 +301,7 @@ class Checker {
     this.registerBuiltinTemplates();
     for (const e of this.program.enums) this.registerEnum(e);
     this.registerStructs();
+    this.registerImpls();
     // Snapshot: generic materialization appends clones/synthesized
     // functions to program.functions during checking; those are
     // already concrete and are not re-registered by this pass.
@@ -594,6 +622,7 @@ class Checker {
         case "unary": case "reference": visitExpr(e.operand, caps, callees); break;
         case "field": visitExpr(e.object, caps, callees); break;
         case "index": visitExpr(e.object, caps, callees); visitExpr(e.index, caps, callees); break;
+        case "methodCall": visitExpr(e.receiver, caps, callees); e.args.forEach((a) => visitExpr(a, caps, callees)); break;
         case "arrayLiteral": e.elements.forEach((el) => visitExpr(el, caps, callees)); break;
         case "structLiteral": e.fields.forEach((f) => visitExpr(f.value, caps, callees)); break;
         default: break;
@@ -815,6 +844,7 @@ class Checker {
         case "unary": case "reference": visitExpr(e.operand); break;
         case "field": visitExpr(e.object); break;
         case "index": visitExpr(e.object); visitExpr(e.index); break;
+        case "methodCall": visitExpr(e.receiver); e.args.forEach(visitExpr); break;
         case "arrayLiteral": e.elements.forEach(visitExpr); break;
         default: break;
       }
@@ -1065,6 +1095,49 @@ class Checker {
     });
   }
 
+  /** Register `impl` blocks (Stage 6b): synthesize one ordinary
+   *  function declaration per method (`Type__name`, receiver as the
+   *  first parameter) and record it in the method registry. Method
+   *  calls desugar to calls of these functions, so the interpreter,
+   *  KIR, and backends need no method awareness. Idempotent across
+   *  re-checks (synthesized decls persist in program.functions). */
+  private registerImpls(): void {
+    for (const impl of this.program.impls ?? []) {
+      const structInfo = this.structs.get(impl.typeName);
+      const tmpl = this.genericTemplates.get(impl.typeName);
+      const isEnum = this.enums.has(impl.typeName);
+      if (!structInfo && !tmpl && !isEnum) {
+        err(`impl block for unknown type '${impl.typeName}' (impl blocks apply to declared structs and enums)`, impl.line, impl.column, "KRY3002");
+      }
+      const declaredParams = tmpl ? tmpl.typeParams : (structInfo?.decl.typeParams?.map((p) => p.name) ?? []);
+      if (impl.typeParams?.length) this.validateTypeParams(impl.typeParams, `impl ${impl.typeName}`);
+      const implParams = impl.typeParams?.map((p) => p.name) ?? [];
+      if (implParams.length !== declaredParams.length) {
+        err(`impl ${impl.typeName} must declare its type parameters as <${declaredParams.join(", ")}> to match the type declaration`, impl.line, impl.column, "KRY3003");
+      }
+      let byName = this.methods.get(impl.typeName);
+      if (!byName) { byName = new Map(); this.methods.set(impl.typeName, byName); }
+      const base = implParams.length ? `${impl.typeName}<${implParams.join(", ")}>` : impl.typeName;
+      for (const m of impl.methods) {
+        if (byName.has(m.name)) err(`Duplicate method '${m.name}' in impl ${impl.typeName}`, m.line, m.column, "KRY3017");
+        const fnName = `${impl.typeName}__${m.name}`;
+        byName.set(m.name, { fnName, receiverKind: m.receiver });
+        if (this.program.functions.some((f) => f.name === fnName)) continue; // synthesized on an earlier check pass
+        const selfType = m.receiver === "value" ? base : m.receiver === "shared" ? `&${base}` : m.receiver === "mut" ? `&mut ${base}` : null;
+        const params = (selfType ? [{ name: "self", type: { name: selfType, line: m.line, column: m.column }, line: m.line, column: m.column }] : []).concat(m.params);
+        this.program.functions.push({
+          name: fnName,
+          typeParams: [...(impl.typeParams ?? []), ...(m.typeParams ?? [])],
+          params,
+          returnType: m.returnType,
+          needs: m.needs ? [...m.needs] : undefined,
+          body: m.body,
+          line: m.line, column: m.column,
+        });
+      }
+    }
+  }
+
   private isCopyType(t: ResolvedType, seen = new Set<string>()): boolean {
     if (t.startsWith("param:")) return false; // unknown ownership in generic code: move-only
     if (t === "i64" || t === "f64" || t === "bool" || isRefinedInt(t)) return true;
@@ -1161,6 +1234,7 @@ class Checker {
         case "reference": walkExpr(expr.operand, seq); return;
         case "binary": walkExpr(expr.left, seq); walkExpr(expr.right, seq); return;
         case "call": for (const a of expr.args) walkExpr(a, seq); return;
+        case "methodCall": walkExpr(expr.receiver, seq); for (const a of expr.args) walkExpr(a, seq); return;
         case "spawn": for (const a of expr.args) walkExpr(a, seq); return;
         case "index": walkExpr(expr.object, seq); walkExpr(expr.index, seq); return;
         case "arrayLiteral": for (const e of expr.elements) walkExpr(e, seq); return;
@@ -1456,10 +1530,11 @@ class Checker {
 
   private checkMatch(stmt: Extract<Statement, { kind: "match" }>): void {
     const subjectType = this.infer(stmt.subject, false);
-    if (!subjectType.startsWith("enum:")) {
+    const subjectUnder = underlyingType(subjectType);
+    if (!subjectUnder.startsWith("enum:")) {
       err(`Match subject must be an enum value, got ${typeDisplay(subjectType)}`, stmt.subject.line, stmt.subject.column, "KRY3026");
     }
-    const enumName = subjectType.slice(5);
+    const enumName = subjectUnder.slice(5);
     const info = this.enums.get(enumName)!;
     const seen = new Set<string>();
     let wildcard = false;
@@ -1665,6 +1740,7 @@ class Checker {
       case "unary": return this.inferUnary(expr, moveRoot);
       case "binary": return { type: this.inferBinary(expr), borrows: [] };
       case "call": return this.inferCall(expr);
+      case "methodCall": return this.inferMethodCall(expr);
       case "index": return this.inferIndex(expr, moveRoot);
       case "arrayLiteral": return this.inferArrayLiteral(expr);
       case "spawn": return this.inferSpawn(expr);
@@ -1728,7 +1804,10 @@ class Checker {
     }
     const info = this.structs.get(under.slice(7))!;
     const field = info.fields.find((f) => f.name === expr.name);
-    if (!field) err(`Struct ${info.name} has no field '${expr.name}'`, expr.line, expr.column, "KRY3022");
+    if (!field) {
+      const hint = this.methodHintForStruct(info.name, expr.name);
+      err(`Struct ${info.name} has no field '${expr.name}'${hint}`, expr.line, expr.column, "KRY3022");
+    }
     // Template bodies may move param-typed fields: whether T is
     // Copy is decided when the concrete clone is checked.
     if (moveRoot && !this.isCopyType(field.type) && !typeContainsParam(field.type)) {
@@ -2030,6 +2109,399 @@ class Checker {
     // extends into the task.
     for (const rec of allBorrows) this.releaseRecord(rec);
     return { type: "task", borrows: [] };
+  }
+
+  /** Rewrite a methodCall node in place into a plain call node. */
+  private rewriteToCall(expr: Extract<Expr, { kind: "methodCall" }>, callee: string, args: Expr[]): Extract<Expr, { kind: "call" }> {
+    const call = expr as unknown as Extract<Expr, { kind: "call" }>;
+    call.kind = "call";
+    call.callee = callee;
+    call.args = args;
+    delete (call as { receiver?: unknown }).receiver;
+    delete (call as { name?: unknown }).name;
+    return call;
+  }
+
+  /** Template/base name for a resolved struct type's raw name:
+   *  `Pair<i64>` -> `Pair`, synthesized concrete `Pair__i64` -> `Pair`. */
+  private templateNameOf(raw: string): string {
+    const parsed = this.parseGenericWritten(raw);
+    if (parsed && parsed.args.length > 0) return parsed.base;
+    if (this.genericTemplates.has(raw)) return raw;
+    let best: string | undefined;
+    for (const tpl of this.genericTemplates.keys()) {
+      if (raw.startsWith(`${tpl}__`) && (!best || tpl.length > best.length)) best = tpl;
+    }
+    return best ?? raw;
+  }
+
+  private methodHint(typeName: string): string {
+    const names = [...(this.methods.get(typeName)?.keys() ?? [])];
+    return names.length ? ` (available methods: ${names.join(", ")})` : "";
+  }
+
+  private methodHintForStruct(structName: string, method: string): string {
+    const tpl = this.templateNameOf(structName);
+    return this.methods.get(tpl)?.has(method) ? ` (there is a method '${method}' — call it as a.${method}(...))` : "";
+  }
+
+  /** Resolve an instance method by receiver type (Stage 6b): struct/
+   *  enum impl methods, built-in array methods, string methods. */
+  private resolveInstanceMethod(recvType: ResolvedType, name: string, line: number, column: number): { fnName: string; receiverKind: ReceiverKind } {
+    const base = underlyingType(recvType);
+    if (base.startsWith("struct:") || base.startsWith("enum:")) {
+      const raw = base.slice(base.indexOf(":") + 1);
+      const tpl = this.templateNameOf(raw);
+      const info = this.methods.get(tpl)?.get(name);
+      if (info) return info;
+      err(`Type ${typeDisplay(recvType)} has no method '${name}'${this.methodHint(tpl)}`, line, column, "KRY3022");
+    }
+    if (base.startsWith("arr:")) {
+      if (typeContainsParam(base)) {
+        err(`Array methods are not available on ${typeDisplay(recvType)} inside generic code (the element type is a type parameter); use len(a) for the length`, line, column, "KRY3002");
+      }
+      const found = this.ensureArrayMethod(base, name, line, column);
+      if (found) return found;
+      err(`Array type ${typeDisplay(recvType)} has no method '${name}' (available: ${ARRAY_METHOD_NAMES.join(", ")})`, line, column, "KRY3022");
+    }
+    if (base === "string") {
+      const found = this.ensureStringMethod(name, line, column);
+      if (found) return found;
+      err(`String has no method '${name}' (available: ${STRING_METHOD_NAMES.join(", ")}; see also len(s), chars(s), slice(s, ...))`, line, column, "KRY3022");
+    }
+    if (base.startsWith("param:")) {
+      err(`Type parameter ${typeDisplay(recvType)} has no methods`, line, column, "KRY3002");
+    }
+    err(`Type ${typeDisplay(recvType)} has no method '${name}'`, line, column, "KRY3022");
+  }
+
+  /**
+   * Resolve and desugar a method call `receiver.name(args)` (Stage 6b)
+   * by rewriting the node in place to a plain call of the mangled
+   * method function with the receiver inserted as argument 0 (moved,
+   * dereferenced, or borrowed per receiver kind) — so the
+   * interpreter, KIR, and backends never see method calls.
+   *
+   * Place receivers (variable/field/index/*ref) are typed through
+   * placeInfo (no inference side effects) and delegated to inferCall.
+   * Temporary receivers are inferred once and checked by hand:
+   * value receivers always work; shared/mutable receivers work when
+   * the temporary already is a reference (enabling chains like
+   * `p.inc().inc()`); borrowing a plain temporary is rejected.
+   */
+  private inferMethodCall(expr: Extract<Expr, { kind: "methodCall" }>): InferResult {
+    const { receiver, name } = expr;
+    // Associated function: `TypeName.method(...)`.
+    if (receiver.kind === "variable" && !this.lookup(receiver.name) &&
+        (this.structs.has(receiver.name) || this.genericTemplates.has(receiver.name) || this.enums.has(receiver.name))) {
+      const info = this.methods.get(receiver.name)?.get(name);
+      if (!info) err(`Type '${receiver.name}' has no associated function '${name}'${this.methodHint(receiver.name)}`, expr.line, expr.column, "KRY3022");
+      if (info.receiverKind !== "assoc") {
+        err(`'${name}' is an instance method of '${receiver.name}' and needs a receiver value — call it as <value>.${name}(...)`, expr.line, expr.column, "KRY3022");
+      }
+      return this.inferCall(this.rewriteToCall(expr, info.fnName, expr.args));
+    }
+    // Enum variant receiver: `Color.Blue.is_red()` — a field expression
+    // on an enum type name denotes a (Copy) enum value, not a place.
+    if (receiver.kind === "field" && receiver.object.kind === "variable" && !this.lookup(receiver.object.name) && this.enums.has(receiver.object.name)) {
+      const info = this.enums.get(receiver.object.name)!;
+      if (!info.variants.includes(receiver.name)) err(`Unknown variant '${receiver.name}' of enum ${info.name}`, receiver.line, receiver.column, "KRY3025");
+      const resolved = this.resolveInstanceMethod(`enum:${info.name}`, name, expr.line, expr.column);
+      return this.inferMethodCallTemp(expr, { type: `enum:${info.name}`, borrows: [] }, resolved);
+    }
+    const isPlace = receiver.kind === "variable" || receiver.kind === "field" || receiver.kind === "index" ||
+      (receiver.kind === "unary" && receiver.operator === "*");
+    if (isPlace) {
+      const place = this.placeInfo(receiver, "KRY3001");
+      const resolved = this.resolveInstanceMethod(place.type, name, expr.line, expr.column);
+      const ref = refInfo(place.type);
+      const derefRecv: Expr = { kind: "unary", operator: "*", operand: receiver, line: expr.line, column: expr.column };
+      let arg0: Expr = receiver;
+      if (resolved.receiverKind === "value") {
+        if (ref && receiver.kind !== "unary") arg0 = derefRecv;
+      } else if (resolved.receiverKind === "shared") {
+        if (ref) { if (ref.mutable) arg0 = { kind: "reference", mutable: false, operand: derefRecv, line: expr.line, column: expr.column }; }
+        else arg0 = { kind: "reference", mutable: false, operand: receiver, line: expr.line, column: expr.column };
+      } else if (resolved.receiverKind === "mut") {
+        if (ref && !ref.mutable) err(`Cannot call mutable method '${name}' through a shared reference`, expr.line, expr.column, "KRY4007");
+        if (ref) arg0 = { kind: "reference", mutable: true, operand: derefRecv, line: expr.line, column: expr.column };
+        else arg0 = { kind: "reference", mutable: true, operand: receiver, line: expr.line, column: expr.column };
+      } else {
+        err(`'${name}' is an associated function of ${typeDisplay(place.type)} and cannot be called on a value`, expr.line, expr.column, "KRY3022");
+      }
+      return this.inferCall(this.rewriteToCall(expr, resolved.fnName, [arg0, ...expr.args]));
+    }
+    // Temporary receiver: infer once, then check the call by hand.
+    const recvResult = this.inferFull(receiver, false);
+    const resolved = this.resolveInstanceMethod(recvResult.type, name, expr.line, expr.column);
+    return this.inferMethodCallTemp(expr, recvResult, resolved);
+  }
+
+  /** Hand-checked method call on a temporary receiver (see
+   *  inferMethodCall): the receiver was already inferred exactly
+   *  once; unify/assign it against the method's receiver parameter
+   *  (auto-dereferencing references), infer the remaining arguments
+   *  like inferCall, and rewrite the node to a plain call. */
+  private inferMethodCallTemp(
+    expr: Extract<Expr, { kind: "methodCall" }>,
+    recvResult: InferResult,
+    resolved: { fnName: string; receiverKind: ReceiverKind },
+  ): InferResult {
+    const { receiver, name } = expr;
+    const sig = this.functions.get(resolved.fnName)!;
+    const ref = refInfo(recvResult.type);
+    let adjusted: ResolvedType = recvResult.type;
+    let arg0: Expr = receiver;
+    if (resolved.receiverKind === "value") {
+      if (ref && !this.isCopyType(ref.inner)) err("Cannot move a value out of a dereference", expr.line, expr.column, "KRY4011");
+      if (ref) { adjusted = ref.inner; arg0 = { kind: "unary", operator: "*", operand: receiver, line: expr.line, column: expr.column }; }
+    } else if (resolved.receiverKind === "shared") {
+      if (!ref) err(`Cannot borrow a temporary value to call method '${name}'; bind it to a variable first (let x = ...; x.${name}(...))`, expr.line, expr.column, "KRY4013");
+      adjusted = `&${ref.inner}`;
+      if (ref.mutable) arg0 = { kind: "reference", mutable: false, operand: { kind: "unary", operator: "*", operand: receiver, line: expr.line, column: expr.column }, line: expr.line, column: expr.column };
+    } else if (resolved.receiverKind === "mut") {
+      if (ref && !ref.mutable) err(`Cannot call mutable method '${name}' through a shared reference`, expr.line, expr.column, "KRY4007");
+      if (!ref) err(`Cannot borrow a temporary value mutably to call method '${name}'; bind it to a variable first (let x = ...; x.${name}(...))`, expr.line, expr.column, "KRY4013");
+    } else {
+      err(`'${name}' is an associated function and cannot be called on a value`, expr.line, expr.column, "KRY3022");
+    }
+    if (expr.args.length + 1 !== sig.params.length) {
+      err(`Method '${name}' expects ${sig.params.length - 1} argument(s) (plus the receiver), got ${expr.args.length}`, expr.line, expr.column, "KRY3007");
+    }
+    this.requireCaps(this.effectiveCaps.get(sig.name) ?? [], expr.line, expr.column, `call to method '${name}'`);
+    const allBorrows: BorrowRecord[] = [...recvResult.borrows];
+    let ret: ResolvedType;
+    if (sig.typeParams.length > 0) {
+      const subst = new Map<string, ResolvedType>();
+      this.unify(sig.params[0].type, adjusted, subst, expr.line, expr.column, `receiver of method '${name}'`);
+      for (let i = 0; i < expr.args.length; i++) {
+        const pattern = sig.params[i + 1].type;
+        const expected0 = this.substituteType(pattern, subst, expr.args[i].line, expr.args[i].column);
+        const saved = this.expectType;
+        this.expectType = typeContainsParam(expected0) ? undefined : expected0;
+        const result = this.inferFull(expr.args[i], true);
+        this.expectType = saved;
+        this.unify(pattern, result.type, subst, expr.args[i].line, expr.args[i].column, `parameter '${sig.params[i + 1].name}' of method '${name}'`);
+        allBorrows.push(...result.borrows);
+      }
+      for (const tp of sig.typeParams) {
+        if (!subst.has(tp)) err(`Cannot infer type parameter '${tp}' of method '${name}' from the receiver and arguments`, expr.line, expr.column, "KRY3004");
+      }
+      const typeArgs = sig.typeParams.map((tp) => subst.get(tp)!);
+      ret = this.substituteType(sig.returnType, subst, expr.line, expr.column);
+      const call = this.rewriteToCall(expr, sig.name, [arg0, ...expr.args]);
+      call.typeArgs = typeArgs;
+      if (!typeArgs.some((a) => typeContainsParam(a))) {
+        call.callee = this.materializeGeneric(sig, subst, expr.line, expr.column);
+      }
+    } else {
+      this.requireAssignable(adjusted, sig.params[0].type, receiver, `receiver of method '${name}'`);
+      for (let i = 0; i < expr.args.length; i++) {
+        const saved = this.expectType;
+        this.expectType = sig.params[i + 1].type;
+        const result = this.inferFull(expr.args[i], true);
+        this.expectType = saved;
+        this.requireAssignable(result.type, sig.params[i + 1].type, expr.args[i], `parameter '${sig.params[i + 1].name}'`);
+        allBorrows.push(...result.borrows);
+      }
+      ret = sig.returnType;
+      this.rewriteToCall(expr, sig.name, [arg0, ...expr.args]);
+    }
+    if (isReferenceType(ret)) return { type: ret, borrows: allBorrows };
+    for (const rec of allBorrows) this.releaseRecord(rec);
+    return { type: ret, borrows: [] };
+  }
+
+  /** Ensure a concrete clone implementing array method `name` for
+   *  `[elem; n]` exists (Stage 6b): synthesized once per
+   *  (method, elem, length), registered, and reused. */
+  private ensureArrayMethod(arrType: ResolvedType, name: string, line: number, column: number): { fnName: string; receiverKind: ReceiverKind } | null {
+    const spec = ARRAY_METHODS[name];
+    if (!spec) return null;
+    const elem = arrayElemType(arrType);
+    const n = arrayLenOf(arrType);
+    const bad = (want: string): never =>
+      err(`Method '${name}' requires ${want}, but this array's element type is ${typeDisplay(elem)}`, line, column, "KRY3002");
+    if (spec.needs === "eq" && !(elem === "string" || elem === "bool" || elem.startsWith("enum:") || isNumeric(elem))) {
+      bad("an equality-comparable element type (i64, f64, bool, string, or enum)");
+    }
+    if (spec.needs === "copy" && !this.isCopyType(elem)) {
+      bad("a Copy element type (i64, f64, bool, enum, or a struct of those) — elements cannot be moved out of an array");
+    }
+    if (spec.needs === "num" && elem !== "i64" && elem !== "f64") {
+      bad("an i64 or f64 element type");
+    }
+    if (spec.needs === "string" && elem !== "string") {
+      bad("a [string; N] array for join(sep)");
+    }
+    const fnName = `__arr_${name}_${this.mangleType(elem)}_${n}`;
+    if (!this.program.functions.some((f) => f.name === fnName)) {
+      this.program.functions.push(this.buildArrayMethodClone(name, spec.kind, elem, n, fnName, line, column));
+    }
+    if (!this.functions.has(fnName)) {
+      this.registerFunction(this.program.functions.find((f) => f.name === fnName)!);
+    }
+    return { fnName, receiverKind: spec.kind };
+  }
+
+  /** Built-in string methods (Stage 6b): len(), is_empty() as clones
+   *  delegating to the len() built-in. */
+  private ensureStringMethod(name: string, line: number, column: number): { fnName: string; receiverKind: ReceiverKind } | null {
+    if (name !== "len" && name !== "is_empty") return null;
+    const fnName = `__str_${name}`;
+    if (!this.program.functions.some((f) => f.name === fnName)) {
+      const derefS: Expr = { kind: "unary", operator: "*", operand: { kind: "variable", name: "s", line, column }, line, column };
+      const lenCall: Expr = { kind: "call", callee: "len", args: [derefS], line, column };
+      const body: Statement[] = name === "len"
+        ? [{ kind: "return", value: lenCall, line, column }]
+        : [{ kind: "return", value: { kind: "binary", operator: "==", left: lenCall, right: { kind: "number", value: 0, raw: "0", isFloat: false, line, column }, line, column }, line, column }];
+      this.program.functions.push({
+        name: fnName,
+        params: [{ name: "s", type: { name: "&string", line, column }, line, column }],
+        returnType: { name: name === "len" ? "i64" : "bool", line, column },
+        body, line, column,
+      });
+    }
+    if (!this.functions.has(fnName)) {
+      this.registerFunction(this.program.functions.find((f) => f.name === fnName)!);
+    }
+    return { fnName, receiverKind: "shared" };
+  }
+
+  /** Build the concrete clone declaration for an array method. The
+   *  body is plain Krypton AST over the receiver parameter `a`
+   *  (shared/mutable borrow per receiver kind); clones are executed
+   *  by the ordinary engines (Option values are built as struct
+   *  literals, never via constructor calls). */
+  private buildArrayMethodClone(
+    name: string,
+    kind: "shared" | "mut",
+    elem: ResolvedType,
+    n: number,
+    fnName: string,
+    line: number,
+    column: number,
+  ): FunctionDecl {
+    type BinOp = Extract<Expr, { kind: "binary" }>["operator"];
+    const V = (nm: string): Expr => ({ kind: "variable", name: nm, line, column });
+    const Num = (v: number): Expr => ({ kind: "number", value: v, raw: String(v), isFloat: false, line, column });
+    const Bool = (v: boolean): Expr => ({ kind: "bool", value: v, line, column });
+    const Bin = (operator: BinOp, l: Expr, r: Expr): Expr => ({ kind: "binary", operator, left: l, right: r, line, column });
+    const Idx = (o: Expr, i: Expr): Expr => ({ kind: "index", object: o, index: i, line, column });
+    const Ret = (value: Expr): Statement => ({ kind: "return", value, line, column });
+    const Let = (nm: string, type: string, value: Expr): Statement =>
+      ({ kind: "declaration", name: nm, declaredType: { name: type, line, column }, mutable: true, value, line, column });
+    const Set = (target: Expr, value: Expr): Statement => ({ kind: "assignment", target, operator: "=", value, line, column });
+    const IncI = (): Statement => Set(V("i"), Bin("+", V("i"), Num(1)));
+    const While = (condition: Expr, body: Statement[]): Statement => ({ kind: "while", condition, body, line, column });
+    const If = (condition: Expr, thenBranch: Statement[]): Statement => ({ kind: "if", condition, thenBranch, line, column });
+    const Loop = (body: (i: Expr) => Statement[], varName = "i"): Statement[] =>
+      [Let(varName, "i64", Num(0)), While(Bin("<", V(varName), Num(n)), [...body(V(varName)), Set(V(varName), Bin("+", V(varName), Num(1)))])];
+    const arrRes: ResolvedType = `arr:${elem}:${n}`;
+    const elemW = this.writtenOf(elem);
+    const arrW = this.writtenOf(arrRes);
+    const isOptionRet = name === "first" || name === "last" || name === "min" || name === "max";
+    const optionName = isOptionRet ? this.synthStructInfo("Option", [elem], line, column).name : "";
+    const Some = (value: Expr): Expr => ({
+      kind: "structLiteral", typeName: optionName, line, column,
+      fields: [{ name: "tag", value: Num(1), line, column }, { name: "value", value, line, column }],
+    });
+    const NoneLit = (): Expr => ({
+      kind: "structLiteral", typeName: optionName, line, column,
+      fields: [{ name: "tag", value: Num(0), line, column }, { name: "value", value: this.dummyExprFor(elem, line, column), line, column }],
+    });
+    const dummies = (): Expr => ({
+      kind: "arrayLiteral", line, column,
+      elements: Array.from({ length: n }, () => this.dummyExprFor(elem, line, column)),
+    });
+    const eqX = (i: Expr): Expr => Bin("==", Idx(V("a"), i), V("x"));
+    let body: Statement[];
+    switch (name) {
+      case "len": body = [Ret(Num(n))]; break;
+      case "is_empty": body = [Ret(Bin("==", Num(n), Num(0)))]; break;
+      case "contains": body = [...Loop((i) => [If(eqX(i), [Ret(Bool(true))])]), Ret(Bool(false))]; break;
+      case "index_of": body = [...Loop((i) => [If(eqX(i), [Ret(V("i"))])]), Ret(Num(-1))]; break;
+      case "count": body = [Let("c", "i64", Num(0)), ...Loop((i) => [If(eqX(i), [Set(V("c"), Bin("+", V("c"), Num(1)))])]), Ret(V("c"))]; break;
+      case "first": body = [If(Bin("==", Num(n), Num(0)), [Ret(NoneLit())]), Ret(Some(Idx(V("a"), Num(0))))]; break;
+      case "last": body = [If(Bin("==", Num(n), Num(0)), [Ret(NoneLit())]), Ret(Some(Idx(V("a"), Num(n - 1))))]; break;
+      case "sum": body = [
+        Let("t", elemW, elem === "f64" ? { kind: "number", value: 0, raw: "0.0", isFloat: true, line, column } : Num(0)),
+        ...Loop((i) => [Set(V("t"), Bin("+", V("t"), Idx(V("a"), i)))]),
+        Ret(V("t")),
+      ]; break;
+      case "min": case "max": {
+        const cmp: BinOp = name === "min" ? "<" : ">";
+        body = [
+          If(Bin("==", Num(n), Num(0)), [Ret(NoneLit())]),
+          Let("b", elemW, Idx(V("a"), Num(0))),
+          Let("i", "i64", Num(1)),
+          While(Bin("<", V("i"), Num(n)), [
+            If(Bin(cmp, Idx(V("a"), V("i")), V("b")), [Set(V("b"), Idx(V("a"), V("i")))]),
+            IncI(),
+          ]),
+          Ret(Some(V("b"))),
+        ];
+        break;
+      }
+      case "reverse": body = [
+        Let("r", arrW, dummies()),
+        ...Loop((i) => [Set(Idx(V("r"), i), Idx(V("a"), Bin("-", Num(n - 1), i)))]),
+        Ret(V("r")),
+      ]; break;
+      case "join": body = [
+        Let("r", "string", { kind: "string", value: "", line, column }),
+        ...Loop((i) => [
+          If(Bin("!=", i, Num(0)), [Set(V("r"), Bin("+", V("r"), V("sep")))]),
+          Set(V("r"), Bin("+", V("r"), Idx(V("a"), i))),
+        ]),
+        Ret(V("r")),
+      ]; break;
+      case "fill": body = Loop((i) => [Set(Idx(V("a"), i), V("x"))]); break;
+      case "swap": body = [
+        Let("t", elemW, Idx(V("a"), V("i"))),
+        Set(Idx(V("a"), V("i")), Idx(V("a"), V("j"))),
+        Set(Idx(V("a"), V("j")), V("t")),
+      ]; break;
+      case "sort": body = [
+        Let("i", "i64", Num(0)),
+        While(Bin("<", V("i"), Num(n)), [
+          Let("m", "i64", V("i")),
+          Let("j", "i64", Bin("+", V("i"), Num(1))),
+          While(Bin("<", V("j"), Num(n)), [
+            If(Bin("<", Idx(V("a"), V("j")), Idx(V("a"), V("m"))), [Set(V("m"), V("j"))]),
+            Set(V("j"), Bin("+", V("j"), Num(1))),
+          ]),
+          If(Bin("!=", V("m"), V("i")), [
+            Let("t", elemW, Idx(V("a"), V("i"))),
+            Set(Idx(V("a"), V("i")), Idx(V("a"), V("m"))),
+            Set(Idx(V("a"), V("m")), V("t")),
+          ]),
+          IncI(),
+        ]),
+      ]; break;
+      case "rotate": body = [
+        If(Bin("==", Num(n), Num(0)), [{ kind: "return", line, column }]),
+        Let("shift", "i64", Bin("%", Bin("+", Bin("%", V("k"), Num(n)), Num(n)), Num(n))),
+        Let("t", arrW, dummies()),
+        ...Loop((i) => [Set(Idx(V("t"), i), Idx(V("a"), i))]),
+        ...Loop((j) => [Set(Idx(V("a"), j), Idx(V("t"), Bin("%", Bin("+", j, V("shift")), Num(n))))], "j"),
+      ]; break;
+      default: body = [Ret(Num(0))]; break;
+    }
+    const P = (nm: string, type: string): FunctionDecl["params"][number] => ({ name: nm, type: { name: type, line, column }, line, column });
+    const params: FunctionDecl["params"] = [P("a", kind === "mut" ? `&mut ${arrW}` : `&${arrW}`)];
+    if (name === "contains" || name === "index_of" || name === "count" || name === "fill") params.push(P("x", elemW));
+    if (name === "swap") params.push(P("i", "i64"), P("j", "i64"));
+    if (name === "join") params.push(P("sep", "string"));
+    if (name === "rotate") params.push(P("k", "i64"));
+    const retName =
+      name === "len" || name === "index_of" || name === "count" ? "i64" :
+      name === "is_empty" || name === "contains" ? "bool" :
+      name === "join" ? "string" :
+      name === "reverse" ? arrW :
+      name === "sum" ? elemW :
+      isOptionRet ? optionName : "void";
+    return { name: fnName, params, returnType: { name: retName, line, column }, body, line, column };
   }
 
   private inferCall(expr: Extract<Expr, { kind: "call" }>): InferResult {

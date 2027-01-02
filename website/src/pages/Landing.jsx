@@ -116,6 +116,21 @@ const FEATURES = [
     ),
   },
   {
+    icon: "🧩",
+    title: "Methods & impl blocks",
+    body: (
+      <>
+        Object-oriented style, systems discipline:{" "}
+        <code>impl Person {"{ fn greet(&amp;self) ..."}</code> with{" "}
+        <code>self</code> / <code>&amp;self</code> /{" "}
+        <code>&amp;mut self</code> receivers, associated constructors like{" "}
+        <code>Person.new(...)</code> — plus built-in array methods (
+        <code>sum</code>, <code>sort</code>, <code>join</code>, the invented{" "}
+        <code>rotate</code>) that obey the same borrow rules.
+      </>
+    ),
+  },
+  {
     icon: "🎯",
     title: "Refinement-lite integers",
     body: (

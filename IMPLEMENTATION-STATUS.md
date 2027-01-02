@@ -342,6 +342,45 @@ zip and the repo could not be built or tested as checked out.
   in existing suites updated to KIR-emitter patterns (same
   contracts, new names).
 
+## What Stage 6b implements (methods + built-in array/string methods)
+
+- **Syntax** (`src/ast.ts`, `src/parser.ts`): contextual `impl`/`self`
+  (no lexer keywords), `impl [TypeParams] Type [TypeParams] {
+  fn name(receiver|params) [-> T] [needs {...}] block ... }` with
+  receivers `self` / `&self` / `&mut self`, and a new `methodCall`
+  AST node (`recv.name(args)`) produced by the postfix parser.
+  Statements may be bare method calls; format prints impls in full.
+- **Checker desugaring** (`src/semantic.ts`): `registerImpls()`
+  synthesizes each method as a plain function `Type__name` whose
+  first parameter is the receiver (idempotent across re-checks);
+  per call site the checker inserts the receiver move/borrow/reborrow
+  the receiver kind demands and rewrites `recv.name(args)` to a call.
+  Generic impls monomorphize through the Stage 4 machinery; enums
+  support `match self` under `&self`; chaining `c.inc().inc()` works
+  through hand-checked `&*r` reborrows. Errors: KRY3022 (unknown
+  method, listing available ones, with call-form hints and
+  associated-vs-instance guidance), KRY3017 (duplicate method),
+  KRY3002/KRY3003 (impl/type-parameter mismatches).
+- **Built-in array methods** (`[T; N]`): concrete clones
+  `__arr_<name>_<elem>_<n>` synthesized per call. Read:
+  `len`/`is_empty`/`contains`/`index_of`/`count`/`first`/`last`
+  (Option)/`sum`/`min`/`max` (Option)/`reverse`/`join` ([string; N]
+  only). Mutating: `fill` (Copy elements only), `swap`, `sort`
+  (i64/f64 selection sort), `rotate` (Stage 6b invention: left
+  rotation, negative k normalized). String methods `len`/`is_empty`
+  via `__str_` clones; literal receivers are KRY4013.
+- **Adjacent bug fix**: exhaustive `match`es whose arms all return
+  forced a live void merge in KIR, failing verification
+  (`return type none does not match declared string`) — now the
+  dead merge gets a self-loop terminator (`src/kir.ts`).
+- **Verification**: `tests/methods.test.cjs` (21 tests: receiver
+  kinds, chaining, generic impls, enum methods, field/method name
+  sharing, desugaring shape via KIR dump, array/string methods,
+  error codes, formatter round-trip, exhaustive-match regression)
+  plus cross-engine probes where interpreter/C debug/C release/
+  LLVM output agree byte-for-byte. Full suite: 291/291 pass,
+  0 skipped (with Clang present).
+
 ## Test results (actually executed, 2026-12-31)
 
 - Baseline (extracted v0.1): 6 passed, 0 failed.

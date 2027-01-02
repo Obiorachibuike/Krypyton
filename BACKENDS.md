@@ -36,6 +36,11 @@ for fixed-size arrays):
   `recv`, `join`, and `dup` fail emission with **KRY3102** (use
   `--backend c`). This is a deliberate, loud rejection rather than
   silently wrong IR.
+- Methods need no backend support: the checker desugars every
+  method call (`recv.name(args)`, including array/string methods
+  and `impl` methods) to a plain call of `Type__name` /
+  `__arr_<name>_<elem>_<n>` functions before KIR lowering, so C and
+  LLVM generate ordinary calls (Stage 6b).
 - Optimisation flags: `--opt debug` → unoptimised KIR + `-O0`; `--opt release` → optimised KIR (constant folding/CSE/DCE, re-verified) + `-O2` (Stage 6a).
   No debug-info emission yet (planned).
 

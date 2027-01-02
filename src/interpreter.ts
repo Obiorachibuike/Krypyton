@@ -739,6 +739,9 @@ class Interpreter {
       case "call": return yield* this.evalCall(expr);
       case "spawn": return yield* this.evalSpawn(expr);
       case "chanCreate": return { type: `chan:${expr.elem}`, value: { queue: [] } satisfies ChanState };
+      case "methodCall":
+        // Unreachable: the checker desugars method calls to plain calls.
+        throw new Error("internal error: methodCall reached the interpreter without checker desugaring");
     }
   }
 

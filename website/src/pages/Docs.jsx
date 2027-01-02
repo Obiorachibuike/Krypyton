@@ -103,6 +103,12 @@ export default function Docs() {
         <a href="#enums" className={active === "enums" ? "active" : undefined}>
           Enums &amp; match
         </a>
+        <a
+          href="#methods"
+          className={active === "methods" ? "active" : undefined}
+        >
+          Methods (impl)
+        </a>
         <h5>Ownership & beyond</h5>
         <a
           href="#ownership"
@@ -709,6 +715,49 @@ export default function Docs() {
             <code>say Dir.East;</code> prints <code>East</code>. Enums are Copy
             values. (For data-carrying variants, use the built-in generic{" "}
             <code>Option</code>/<code>Result</code> — next sections.)
+          </p>
+        </section>
+        <section className="doc-sec" id="methods">
+          <h2>Methods &amp; <code>impl</code> blocks</h2>
+          <p>
+            Attach behaviour to a struct or enum type with an{" "}
+            <code>impl</code> block. The receiver kind decides how the value
+            is passed — <code>self</code> moves it, <code>&amp;self</code>{" "}
+            borrows it shared, <code>&amp;mut self</code> borrows it mutably —
+            and a function with no receiver is an associated function, called
+            on the type itself (<code>Person.new(...)</code>):
+          </p>
+          <CodeCard
+            title="methods.kr"
+            code={
+              'struct Person { name: string, age: i64 }\nimpl Person {\n  fn new(name: string, age: i64) -> Person { return Person { name: name, age: age }; }\n  fn greet(&self) -> string { return "Hello, " + self.name; }\n  fn birthday(&mut self) -> void { self.age = self.age + 1; }\n}\nlet p = Person.new("Ada", 36);\nsay p.greet();\np.birthday();\nsay p.age;'
+            }
+            output={"Hello, Ada\n37"}
+          />
+          <p>
+            The checker desugars each call to a plain function call (the
+            receiver becomes argument 0), so methods run identically in the
+            interpreter and both native backends. Arrays and strings get
+            built-in methods the same way — including mutating ones, and{" "}
+            <code>rotate(k)</code>, invented for Krypton (left rotation,{" "}
+            <code>k</code> normalized modulo the length):
+          </p>
+          <CodeCard
+            title="array-methods.kr"
+            code={
+              'let nums: [i64; 5] = [5, 2, 8, 2, 9];\nsay nums.sum();\nsay nums.contains(8);\nnums.sort();\nsay nums[0];\nsay nums[4];\nnums.rotate(2);\nsay nums[0];\nlet parts: [string; 3] = ["a", "b", "c"];\nsay parts.join(", ");'
+            }
+            output={"26\ntrue\n2\n9\n5\na, b, c"}
+          />
+          <p>
+            Also: <code>len()</code>, <code>is_empty()</code>,{" "}
+            <code>index_of(x)</code>, <code>count(x)</code>,{" "}
+            <code>first()</code>/<code>last()</code> (returning{" "}
+            <code>Option</code>), <code>min()</code>/<code>max()</code>,{" "}
+            <code>reverse()</code>, <code>fill(x)</code>,{" "}
+            <code>swap(i, j)</code> — and <code>s.len()</code> for strings.
+            Unknown methods are <code>KRY3022</code> errors listing what
+            exists.
           </p>
         </section>
         <section className="doc-sec" id="ownership">

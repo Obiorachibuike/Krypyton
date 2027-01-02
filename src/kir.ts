@@ -1136,6 +1136,8 @@ class Lowerer {
           if (armLive) b.branchTo(mergeL, arm);
           b.startBlock(afterL);
         }
+        const coveredCount = new Set(stmt.arms.filter((a) => a.pattern !== null).map((a) => a.pattern!.variant)).size;
+        const exhaustive = hasWildcard || coveredCount >= info.variants.length;
         const wild = stmt.arms.find((a) => a.pattern === null);
         if (wild) {
           this.restoreLive(b, before);
@@ -1147,13 +1149,21 @@ class Lowerer {
           if (wildLive) b.branchTo(mergeL, wild);
         } else {
           this.restoreLive(b, before);
-          armFlags.push(before); // exhaustive-without-wildcard edge (unreachable; identity)
+          armFlags.push(before); // no-match edge (unreachable when exhaustive; identity flags)
           b.branchTo(mergeL, stmt);
-          fallLive = true;
+          if (!exhaustive) fallLive = true;
         }
         this.mergeLive(b, armFlags);
         b.startBlock(mergeL);
-        const live = fallLive || !hasWildcard;
+        const live = fallLive || !exhaustive;
+        if (!live && !hasWildcard) {
+          // Exhaustive match whose arms all return: the no-match edge
+          // into the merge is semantically unreachable, but the block
+          // must exist and end with a terminator. A self-loop keeps
+          // the verifier's block discipline without inventing a dummy
+          // return value; execution can never reach it.
+          b.emit({ op: "br", args: [], targets: [mergeL], loc: stmt });
+        }
         b.setDead(!live);
         return live;
       }
@@ -1525,6 +1535,9 @@ class Lowerer {
         const elem = this.resolve(expr.elem);
         return this.fresh(b, b.val(`chan:${elem}`, { op: "builtin", name: "chan_create", args: [], constValue: elem }, expr));
       }
+      case "methodCall":
+        // Unreachable: the checker desugars method calls to plain calls.
+        throw new Error("internal error: methodCall reached KIR lowering without checker desugaring");
     }
   }
 

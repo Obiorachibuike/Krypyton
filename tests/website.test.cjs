@@ -38,9 +38,9 @@ test('website: docs cover the language topics', () => {
   const docs = read('src/pages/Docs.jsx');
   for (const topic of [
     'Variables', 'Types', 'Operators', 'Strings', 'Control flow', 'Functions',
-    'Arrays', 'Structs', 'Enums', 'Ownership', 'drop', 'Generics', 'Option',
+    'Arrays', 'Structs', 'Enums', 'Methods', 'Ownership', 'drop', 'Generics', 'Option',
     'Result', 'Refined', 'Capabilities', 'Concurrency', 'Built-in', 'CLI',
-    'Backends',
+    'Backends', 'rotate',
   ]) {
     assert.ok(docs.includes(topic), `docs missing topic: ${topic}`);
   }

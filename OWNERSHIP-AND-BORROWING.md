@@ -72,6 +72,14 @@ say label;
 
 ## Borrowing
 
+- **Method receivers** (Stage 6b): `fn m(self)` moves the receiver
+  (later uses are KRY4001), `fn m(&self)` auto-borrows shared,
+  `fn m(&mut self)` auto-borrows mutably — calling an `&mut self`
+  method through a shared reference is KRY4007, and through a
+  `&mut` variable it reborrows (`&*r`), so chains like
+  `c.inc().inc()` type-check. Built-in array `&mut` methods
+  (`sort`/`fill`/`swap`/`rotate`) follow the same place rules and
+  work on nested places (`grid[1].fill(9)`, `self.scores.fill(10)`).
 - `&place` creates a **shared** borrow; `&mut place` a **mutable**
   (exclusive) borrow. A *place* is a variable, a field chain
   (`p.x`), or a dereference (`*r`). Borrowing anything else is

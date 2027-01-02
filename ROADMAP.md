@@ -20,7 +20,11 @@ target design (profiles, architectures, staged milestones), see
    functions/types by checker monomorphization, built-in
    `Option<T>`/`Result<T, E>`, refinement-lite `i64[lo,hi]`, and
    `needs { ... }` capability declarations (transitively enforced,
-   `--capabilities` grant profile). Next: closures, traits,
+   `--capabilities` grant profile). Stage 6b: methods — `impl`
+   blocks for structs/enums (value/`&self`/`&mut self` receivers,
+   associated functions, generic impls) desugaring to plain calls,
+   plus built-in array methods (`sort`, `rotate`, `join`, …) and
+   string `len`/`is_empty`. Next: closures, traits (interfaces),
    dynamic collections.
 4. **Ownership/borrowing** — 🔶 v0.3: full move checking plus
    `&`/`&mut` borrowing with non-lexical regions and KRY4xxx

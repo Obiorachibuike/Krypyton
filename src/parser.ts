@@ -1,6 +1,6 @@
 import {
-  AssignmentOperator, BinaryOperator, EnumDecl, Expr, FunctionDecl, ImportDecl,
-  MatchArm, Parameter, Program, ResolvedType, Statement, StructDecl, TypeRef,
+  AssignmentOperator, BinaryOperator, EnumDecl, Expr, FunctionDecl, ImplDecl, ImportDecl,
+  MatchArm, MethodDecl, Parameter, Program, ReceiverKind, ResolvedType, Statement, StructDecl, TypeRef,
 } from "./ast";
 import { KryptonError, Token } from "./token";
 
@@ -19,15 +19,20 @@ export class Parser {
     const structs: StructDecl[] = [];
     const enums: EnumDecl[] = [];
     const imports: ImportDecl[] = [];
+    const impls: ImplDecl[] = [];
     const statements: Statement[] = [];
     while (!this.check("eof")) {
       if (this.match("fn")) functions.push(this.functionDecl(this.previous()));
       else if (this.match("struct")) structs.push(this.structDecl(this.previous()));
       else if (this.match("enum")) enums.push(this.enumDecl(this.previous()));
+      else if (this.check("identifier") && this.peek().lexeme === "impl" && (this.tokens[this.current + 1]?.kind === "identifier" || this.tokens[this.current + 1]?.kind === "less")) {
+        this.advance();
+        impls.push(this.implDecl(this.previous()));
+      }
       else if (this.match("import")) imports.push(this.importDecl(this.previous()));
       else statements.push(this.statement());
     }
-    return { functions, structs, enums, imports, statements };
+    return { functions, structs, enums, imports, statements, impls };
   }
 
   private importDecl(keyword: Token): ImportDecl {
@@ -130,6 +135,74 @@ export class Parser {
     }
     const body = this.block();
     return { name: name.lexeme, typeParams, params, returnType, needs, body, line: keyword.line, column: keyword.column };
+  }
+
+  private implDecl(keyword: Token): ImplDecl {
+    if (this.check("less")) this.fail(this.peek(), "Type parameters go after the type name in an impl block (write: impl Pair<T> { ... })");
+    const typeName = this.consume("identifier", "Expected a type name after 'impl'");
+    const typeParams = this.typeParamList();
+    this.consume("leftBrace", "Expected '{' after impl type");
+    const methods: MethodDecl[] = [];
+    while (!this.check("rightBrace") && !this.check("eof")) {
+      if (!this.match("fn")) this.fail(this.peek(), "Expected a method ('fn name(...) { ... }') inside impl block");
+      methods.push(this.methodDecl(this.previous()));
+    }
+    this.consume("rightBrace", "Expected '}' to close impl block");
+    return { typeName: typeName.lexeme, typeParams, methods, line: keyword.line, column: keyword.column };
+  }
+
+  /** A method inside an impl block: like a function, plus an optional
+   *  receiver (`self`, `&self`, `&mut self`) as the first parameter.
+   *  No receiver = associated function (`TypeName.method(...)`). */
+  private methodDecl(keyword: Token): MethodDecl {
+    const name = this.consume("identifier", "Expected a method name after 'fn'");
+    const typeParams = this.typeParamList();
+    this.consume("leftParen", "Expected '(' after method name");
+    let receiver: ReceiverKind = "assoc";
+    const params: Parameter[] = [];
+    const parseParam = (): void => {
+      const p = this.consume("identifier", "Expected a parameter name");
+      this.consume("colon", "Expected ':' after parameter name");
+      const type = this.typeRef();
+      params.push({ name: p.lexeme, type, line: p.line, column: p.column });
+    };
+    if (!this.check("rightParen")) {
+      const selfAhead =
+        this.check("identifier") && this.peek().lexeme === "self" &&
+        (this.tokens[this.current + 1]?.kind === "comma" || this.tokens[this.current + 1]?.kind === "rightParen");
+      if (this.check("amp")) {
+        this.advance();
+        const mutable = this.match("mut");
+        const selfTok = this.consume("identifier", "Expected 'self' after '&' in a method receiver");
+        if (selfTok.lexeme !== "self") this.fail(selfTok, "Expected 'self' after '&' in a method receiver (forms: self, &self, &mut self)");
+        receiver = mutable ? "mut" : "shared";
+        if (this.match("comma")) { do { parseParam(); } while (this.match("comma")); }
+      } else if (selfAhead) {
+        this.advance();
+        receiver = "value";
+        if (this.match("comma")) { do { parseParam(); } while (this.match("comma")); }
+      } else {
+        do { parseParam(); } while (this.match("comma"));
+      }
+    }
+    this.consume("rightParen", "Expected ')' after parameter list");
+    let returnType: TypeRef = { name: "void", line: keyword.line, column: keyword.column };
+    if (this.match("arrow")) returnType = this.typeRef();
+    let needs: { name: string; line: number; column: number }[] | undefined;
+    if (this.check("identifier") && this.peek().lexeme === "needs") {
+      this.advance();
+      this.consume("leftBrace", "Expected '{' after 'needs'");
+      needs = [];
+      if (!this.check("rightBrace")) {
+        do {
+          const c = this.consume("identifier", "Expected a capability name in needs { ... }");
+          needs.push({ name: c.lexeme, line: c.line, column: c.column });
+        } while (this.match("comma"));
+      }
+      this.consume("rightBrace", "Expected '}' after capability list");
+    }
+    const body = this.block();
+    return { name: name.lexeme, receiver, typeParams, params, returnType, needs, body, line: keyword.line, column: keyword.column };
   }
 
   private typeRef(): TypeRef {
@@ -287,7 +360,7 @@ export class Parser {
     }
     if (this.check("identifier")) {
       const value = this.expression();
-      if (value.kind !== "call") this.fail(tok, "Expected a statement (let, const, say, if, while, match, return, assignment, or a function call)");
+      if (value.kind !== "call" && value.kind !== "methodCall") this.fail(tok, "Expected a statement (let, const, say, if, while, match, return, assignment, or a function call)");
       this.match("semicolon");
       return { kind: "expression", value, line: value.line, column: value.column };
     }
@@ -431,14 +504,16 @@ export class Parser {
       }
       const callTypeArgs = expr.kind === "variable" ? this.tryCallTypeArgs() : undefined;
       if (this.check("leftParen")) {
-        if (expr.kind !== "variable") this.fail(this.peek(), "Only a named function can be called in Krypton v0.4");
+        if (expr.kind !== "variable" && expr.kind !== "field") this.fail(this.peek(), "Only a named function can be called in Krypton v0.4");
         this.advance();
         const args: Expr[] = [];
         if (!this.check("rightParen")) {
           do { args.push(this.expression()); } while (this.match("comma"));
         }
         this.consume("rightParen", "Expected ')' after call arguments");
-        expr = { kind: "call", callee: expr.name, args, ...(callTypeArgs ? { typeArgs: callTypeArgs as ResolvedType[] } : {}), line: expr.line, column: expr.column };
+        expr = expr.kind === "field"
+          ? { kind: "methodCall", receiver: expr.object, name: expr.name, args, line: expr.line, column: expr.column }
+          : { kind: "call", callee: expr.name, args, ...(callTypeArgs ? { typeArgs: callTypeArgs as ResolvedType[] } : {}), line: expr.line, column: expr.column };
         continue;
       }
       break;

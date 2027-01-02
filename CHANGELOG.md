@@ -1,10 +1,31 @@
 # Changelog
 
-## Unreleased — Stages 2–6a: KIR, destruction, generics, KIR-based codegen, drop flags
+## Unreleased — Stages 2–6b: KIR, destruction, generics, KIR-based codegen, drop flags, methods
 
 Stages 2–6a of the compiler programme. Additive over 0.5.1: existing
 programs keep their meaning; previously leaked native string
 allocations are now freed deterministically.
+
+- **Stage 6b — methods (OOP) and built-in array/string methods**:
+  `impl Type { fn m(self) ... fn n(&self) ... fn o(&mut self) ...
+  fn new(...) -> Type { ... } }` declares methods and associated
+  functions on structs and enums (generic impls `impl Pair<T>`
+  included). The checker desugars every method call to a plain call
+  of a synthesized `Type__name` function — receiver move/borrow/
+  reborrow per receiver kind, chaining via `&mut Self` returns
+  hand-checked — so the interpreter, KIR, and both native backends
+  execute ordinary calls with no method awareness. Errors: KRY3022
+  unknown method (lists available methods; distinguishes associated
+  vs instance forms), KRY3017 duplicate method, KRY3002/KRY3003 impl
+  misuse. Built-in array methods on `[T; N]`: `len`, `is_empty`,
+  `contains`, `index_of`, `count`, `first`/`last` (→ `Option<T>`),
+  `sum`, `min`/`max` (→ `Option<T>`), `reverse`, `join`
+  (`[string; N]`), `fill` (Copy elements), `swap`, `sort`, and the
+  invented `rotate(k)` (left rotation, negative `k` normalized);
+  string methods `len()`/`is_empty()`. Formatter support, plus a
+  fix for a pre-existing KIR bug where exhaustive all-returning
+  `match`es failed verification. Tests: `tests/methods.test.cjs`
+  (21 tests, incl. native C/LLVM conformance).
 
 - **Stage 6a — runtime drop flags + release optimisation through KIR**:
   a value consumed on only some control paths no longer leaks

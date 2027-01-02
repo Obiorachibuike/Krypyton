@@ -62,11 +62,11 @@ export function loadProgramFromFile(rootPath: string): Program {
       throw new KryptonError(`Import cycle detected involving '${absPath}'`, line, column, "KRY2005");
     }
     if (included.has(absPath)) {
-      return { functions: [], structs: [], enums: [], imports: [], statements: [] };
+      return { functions: [], structs: [], enums: [], imports: [], statements: [], impls: [] };
     }
     included.add(absPath);
     const own = readAndParse(absPath, importerDesc, line, column);
-    const merged: Program = { functions: [], structs: [], enums: [], imports: [], statements: [] };
+    const merged: Program = { functions: [], structs: [], enums: [], imports: [], statements: [], impls: [] };
     const nextStack = [...stack, absPath];
     for (const imp of own.imports) {
       const depAbs = resolve(dirname(absPath), imp.path);
@@ -74,10 +74,12 @@ export function loadProgramFromFile(rootPath: string): Program {
       merged.functions.push(...dep.functions);
       merged.structs.push(...dep.structs);
       merged.enums.push(...dep.enums);
+      merged.impls!.push(...(dep.impls ?? []));
     }
     merged.functions.push(...own.functions);
     merged.structs.push(...own.structs);
     merged.enums.push(...own.enums);
+    merged.impls!.push(...(own.impls ?? []));
     // Only the root file's statements run; imported statements are dropped.
     if (absPath === rootAbs) merged.statements = own.statements;
     return merged;
