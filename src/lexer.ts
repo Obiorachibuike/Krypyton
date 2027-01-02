@@ -66,20 +66,9 @@ export function tokenize(source: string): Token[] {
         if (source[i] === "\\") {
           i++; column++;
           const escaped = source[i];
-          if (escaped === "0") {
-            throw new KryptonError(
-              "Escape sequence '\\0' is not supported: strings cannot contain embedded NUL characters yet (native backends use NUL-terminated strings; length-aware strings are planned)",
-              line, column, "KRY1003",
-            );
-          }
-          const map: Record<string, string> = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\" };
-          if (escaped === undefined || map[escaped] === undefined) throw new KryptonError(`Unsupported escape sequence '\\${escaped ?? ""}' (supported: \\n \\t \\r \\" \\\\)`, line, column, "KRY1003");
+          const map: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", '"': '"', "\\": "\\" };
+          if (escaped === undefined || map[escaped] === undefined) throw new KryptonError(`Unsupported escape sequence '\\${escaped ?? ""}' (supported: \\n \\t \\r \\0 \\" \\\\)`, line, column, "KRY1003");
           value += map[escaped]; i++; column++;
-        } else if (source[i] === "\0") {
-          throw new KryptonError(
-            "Embedded NUL character in string literal is not supported yet (length-aware strings are planned)",
-            line, column, "KRY1003",
-          );
         } else { value += source[i++]; column++; }
       }
       if (source[i] !== '"') throw new KryptonError("Unterminated string literal", startLine, startColumn, "KRY1002");

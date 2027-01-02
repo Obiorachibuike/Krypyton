@@ -149,19 +149,51 @@ say *s + *m;
   in native builds tasks are OS threads and a deadlocked program
   blocks. Scheduling order is unspecified either way.
 
-## Not yet implemented (explicit limits of v0.4)
+## Not yet implemented (explicit limits of v0.5.1)
 
-- **Deterministic destruction**: native backends do not free string
-  storage, channels, or spawn argument packs. Values point at
-  literals or runtime allocations that are leaked (documented).
-  Moves are compile-time discipline, not run-time memory
-  reclamation; there are no destructors or drop order to observe.
+- **String ownership (v0.5.1)**: strings are move-only owned values.
+  `a + b` and `a += b` *borrow* both operands and produce a fresh
+  owned buffer; `s[i]`/`slice(...)` likewise borrow `s` and return
+  a new owned string. Moving a string out of a struct/array element
+  follows the usual non-Copy rules (KRY4011). String elements are
+  immutable places: `s[i] = ...` and borrowing a single element are
+  rejected (KRY4013) — build a new string instead.
+- **Deterministic destruction** (Stage 3): owning values — strings,
+  and structs/arrays transitively containing them — are destroyed
+  exactly once at well-defined points: scope exit (reverse
+  declaration order, on every path including early returns), when
+  overwritten by assignment, when transferred to a callee, caller,
+  container, or channel, and by the explicit `drop(x)` built-in
+  (KRY4015 for Copy values, references, and `void`, which own
+  nothing). Native strings carry an `owned` flag (literals are
+  `owned=0` static storage; concatenation, `s[i]`, `slice`, and
+  `sha256` results are `owned=1` heap buffers; `s[i]`/`slice` copy
+  rather than view, so dropping the source cannot dangle the
+  result). Destruction is idempotent in native code (dropped
+  strings are zeroed), and the KIR verifier proves exactly-once
+  statically. Two limits remain: a value consumed on only some
+  falling-through paths is destroyed on those paths and leaks on
+  the others (no runtime drop flags yet — consume on every path
+  for guaranteed destruction), and channels/spawn argument packs
+  are still never freed. Transient subexpression temporaries
+  nested inside larger expressions are not yet destroyed natively
+  (statement-level temporaries — `say` values, discarded call
+  results — are). `interpretWithStats()` counts destructions in
+  the interpreter; see `tests/destruction.test.cjs`.
 - **Reference fields** in structs (KRY4012), double references
   (`&&T`), and closures capturing borrows.
 - **Lifetimes beyond borrow regions**: v0.3 has no explicit
   lifetime parameters; the KRY4010 rule (return only parameter /
   call references) is the escape check.
-- **Generics** and traits: borrowed types are monomorphic.
+- **Generics** (Stage 4) are monomorphized by the checker: each
+  concrete instantiation is an ordinary monomorphic declaration,
+  so all rules above apply unchanged to clones. Generic
+  `Option<T>`/`Result<T, E>` values follow the same rules:
+  `isSome`/`isNone`/`isOk`/`isErr` borrow the container,
+  `unwrapOr` consumes container and fallback (the payload moves
+  out; the remainder is destroyed per the rules above), and
+  `some`/`none`/`ok`/`err` transfer their payload into the
+  synthesized struct. Traits remain unimplemented.
 
 ## Safety story as of v0.4 (precise version)
 
@@ -178,8 +210,10 @@ write-through-shared, dangling returns, and cross-thread references
 at compile time with stable error codes (KRY4xxx).
 
 This is a sound and useful discipline, **not** Rust-level memory
-safety: there is no drop/free (native allocations leak), control-flow
-merging is conservative, interpreter/native numeric divergences
-remain (see LANGUAGE-SPEC.md §10), and the LLVM backend does not yet
-support concurrency (KRY3102). Stronger claims wait for those
-milestones, with tests.
+safety: deterministic destruction covers owned string/struct/array
+values but channels and spawn packs still leak natively, a value
+consumed on only some paths leaks on the others (no drop flags),
+control-flow merging is conservative, interpreter/native numeric
+divergences remain (see LANGUAGE-SPEC.md §10), and the LLVM backend
+does not yet support concurrency (KRY3102). Stronger claims wait
+for those milestones, with tests.

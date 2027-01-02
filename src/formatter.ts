@@ -32,8 +32,8 @@ function exprText(expr: Expr, parentPrecedence = 0): string {
     case "string": return quote(expr.value);
     case "bool": return expr.value ? "true" : "false";
     case "variable": return expr.name;
-    case "call": return `${expr.callee}(${expr.args.map((a) => exprText(a)).join(", ")})`;
-    case "spawn": return `spawn ${expr.name}(${expr.args.map((a) => exprText(a)).join(", ")})`;
+    case "call": return `${expr.callee}${expr.typeArgs?.length ? `<${expr.typeArgs.join(", ")}>` : ""}(${expr.args.map((a) => exprText(a)).join(", ")})`;
+    case "spawn": return `spawn ${expr.name}${expr.typeArgs?.length ? `<${expr.typeArgs.join(", ")}>` : ""}(${expr.args.map((a) => exprText(a)).join(", ")})`;
     case "chanCreate": return `chan<${expr.elem}>()`;
     case "field": return `${exprText(expr.object, 8)}.${expr.name}`;
     case "index": return `${exprText(expr.object, 8)}[${exprText(expr.index)}]`;
@@ -123,7 +123,8 @@ export function formatProgram(program: Program): string {
   program.structs.forEach((s, i) => {
     if (i > 0) lines.push("");
     const fields = s.fields.map((f) => `${f.name}: ${f.type.name}`).join(", ");
-    lines.push(`struct ${s.name} { ${fields} }`);
+    const tps = s.typeParams?.length ? `<${s.typeParams.map((p) => p.name).join(", ")}>` : "";
+    lines.push(`struct ${s.name}${tps} { ${fields} }`);
   });
   if (program.structs.length && (program.enums.length || program.functions.length)) lines.push("");
   program.enums.forEach((e, i) => {
@@ -135,7 +136,11 @@ export function formatProgram(program: Program): string {
     if (index > 0) lines.push("");
     const params = fn.params.map((p) => `${p.name}: ${p.type.name}`).join(", ");
     const ret = fn.returnType.name === "void" ? "" : ` -> ${fn.returnType.name}`;
-    lines.push(`fn ${fn.name}(${params})${ret} {`);
+    const tps = fn.typeParams?.length ? `<${fn.typeParams.map((p) => p.name).join(", ")}>` : "";
+    const needs = fn.needs !== undefined
+      ? (fn.needs.length ? ` needs { ${fn.needs.map((n) => n.name).join(", ")} }` : ` needs { }`)
+      : "";
+    lines.push(`fn ${fn.name}${tps}(${params})${ret}${needs} {`);
     for (const s of fn.body) stmtText(s, 1, lines);
     lines.push("}");
   });

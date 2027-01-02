@@ -1,15 +1,15 @@
 /*
- * Krypton runtime helpers (v0.2).
+ * Krypton runtime helpers (v0.5.1 + Stage 3 drops).
  *
  * This is the small native support code linked into programs built with
  * either backend. It intentionally contains only auditable, standard
  * functionality:
  *
  *   - SHA-256 (FIPS 180-4) and kr_sha256_hex, which returns a malloc'ed
- *     lowercase hex digest. Callers in generated code do not free the
- *     result in v0.2 (ownership-driven drop semantics are a later
- *     milestone), so short-lived programs leak a few dozen bytes per
- *     call. This is documented in STANDARD-LIBRARY.md.
+ *     lowercase hex digest with owned=1; generated code destroys it
+ *     deterministically via kr_drop_string once its owner dies
+ *     (Stage 3). Only the out-of-memory fallback returns a static
+ *     empty string (owned=0).
  *   - Single-evaluation min/max/abs helpers for the C backend.
  *
  * No cryptographic primitives beyond the standardized SHA-256 are
@@ -21,13 +21,24 @@
 #include <string.h>
 #include <math.h>
 
-char *kr_sha256_hex(const char *input);
+/* Length-aware string value (v0.5.1 + Stage 3): identical layout to
+ * the typedef emitted into generated C. `len` is the exact byte
+ * count, so embedded NUL bytes are ordinary data. `owned` is nonzero
+ * iff `ptr` is a uniquely-owned heap buffer that kr_drop_string may
+ * free (literals and the OOM fallback are static, owned=0). */
+typedef struct { const char *ptr; size_t len; int owned; } kr_string;
+
+kr_string kr_sha256_hex(kr_string input);
+/* Pointer-ABI form for LLVM IR callers: at 24 bytes kr_string is
+ * MEMORY-class in the SysV C ABI (stack + sret), which a bare LLVM
+ * declaration does not reproduce without byval/sret attributes.
+ * The _p form passes pointers, which both ABIs agree on. */
+void kr_sha256_hex_p(const kr_string *input, kr_string *out);
 long long kr_abs_i64(long long x);
 long long kr_min_i64(long long a, long long b);
 long long kr_max_i64(long long a, long long b);
 double kr_min_f64(double a, double b);
 double kr_max_f64(double a, double b);
-long long kr_len_str(const char *s);
 
 long long kr_abs_i64(long long x) {
     /* INT64_MIN has no positive counterpart; two's-complement wrap (the
@@ -39,7 +50,6 @@ long long kr_min_i64(long long a, long long b) { return a < b ? a : b; }
 long long kr_max_i64(long long a, long long b) { return a > b ? a : b; }
 double kr_min_f64(double a, double b) { return a < b ? a : b; }
 double kr_max_f64(double a, double b) { return a > b ? a : b; }
-long long kr_len_str(const char *s) { return (long long)strlen(s); }
 
 /* ---------------- SHA-256 (FIPS 180-4) ---------------- */
 
@@ -91,14 +101,15 @@ static void kr_sha256_block(uint32_t state[8], const unsigned char block[64]) {
     state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
-char *kr_sha256_hex(const char *input) {
+kr_string kr_sha256_hex(kr_string input) {
     static const char hexdigits[] = "0123456789abcdef";
     uint32_t state[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
     };
-    const unsigned char *data = (const unsigned char *)(input != NULL ? input : "");
-    size_t len = strlen((const char *)data);
+    /* Hash exactly input.len bytes (embedded NULs included). */
+    const unsigned char *data = (const unsigned char *)(input.ptr != NULL ? input.ptr : "");
+    size_t len = input.ptr != NULL ? input.len : 0;
     size_t offset = 0;
     while (len - offset >= 64) {
         kr_sha256_block(state, data + offset);
@@ -121,12 +132,28 @@ char *kr_sha256_hex(const char *input) {
     kr_sha256_block(state, tail);
 
     char *out = (char *)malloc(65);
-    if (out == NULL) return NULL;
+    if (out == NULL) {
+        kr_string empty;
+        empty.ptr = "";
+        empty.len = 0;
+        empty.owned = 0;
+        return empty;
+    }
     for (int i = 0; i < 8; i++) {
         for (int j = 7; j >= 0; j--) {
             out[i * 8 + (7 - j)] = hexdigits[(state[i] >> (j * 4)) & 0xfu];
         }
     }
     out[64] = '\0';
-    return out;
+    {
+        kr_string result;
+        result.ptr = out;
+        result.len = 64;
+        result.owned = 1;
+        return result;
+    }
+}
+
+void kr_sha256_hex_p(const kr_string *input, kr_string *out) {
+    *out = kr_sha256_hex(*input);
 }

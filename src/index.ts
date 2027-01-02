@@ -3,17 +3,22 @@ import { tokenize } from "./lexer";
 import { Parser } from "./parser";
 import { checkProgram } from "./semantic";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.1";
 
 export { tokenize } from "./lexer";
 export { Parser } from "./parser";
 export { checkProgram, checkProgramDetailed, BUILTIN_NAMES } from "./semantic";
 export type { CheckResult, CheckOptions } from "./semantic";
-export { loadProgramFromFile } from "./loader";
+export { loadProgramFromFile, readSourceText } from "./loader";
 export { emitCraneliftPlan } from "./craneliftPlan";
-export { interpret, runTests } from "./interpreter";
+export { interpret, interpretWithStats, runTests } from "./interpreter";
+export type { InterpretStats } from "./interpreter";
 export { emitLLVM } from "./llvm";
 export { emitC } from "./cbackend";
+export { emitCFromKir } from "./kirC";
+export { emitLLVMFromKir } from "./kirLLVM";
+export { lowerToKir, verifyKir, optimizeKir, printKir, KIR_VERSION } from "./kir";
+export type { KirModule, KirFunction, KirBlock, KirInstr, KirVerifyResult } from "./kir";
 export { formatProgram } from "./formatter";
 export { KryptonError, ChibuError } from "./token";
 export type { KryptonError as KryptonErrorType } from "./token";

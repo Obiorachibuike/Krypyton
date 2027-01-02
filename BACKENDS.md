@@ -16,8 +16,12 @@ for fixed-size arrays):
 
 - Requires LLVM with opaque pointers (LLVM 15+; the project baseline
   is Clang 17).
-- Strings print via a `"%s\n"` format constant, never as the format;
-  string equality uses `strcmp`; booleans print as `true`/`false`;
+- Strings are `%kr_string = type { ptr, i64 }` (pointer + byte
+  length; v0.5.1). Printing uses `fwrite` with the explicit length —
+  never as a format string, never NUL-truncated; equality is
+  length-compare plus `memcmp`; concatenation/indexing/slicing use
+  emitted `@kr_str_*` helpers with native abort on out-of-range
+  code-point indices. Booleans print as `true`/`false`;
   short-circuit operators use phi nodes.
 - Structs are named LLVM struct types; field places and borrows are
   addressed with `getelementptr`, so `&x`, `*r`, `p.x` and `&mut`
@@ -61,7 +65,8 @@ for fixed-size arrays):
   struct); channels are mutex/condition-variable queues generated
   per element type actually used; `join` is `pthread_join`. The
   CLI always links `-pthread` for C builds. Channels and spawn
-  argument packs are never freed (leaked, like string allocations);
+  argument packs are never freed (leaked); string allocations are
+  freed deterministically (Stage 3, `owned` flag + `kr_drop_string`).
   `dup` is therefore a plain pointer copy.
 - **Minimal profile**: generated C declares no `kr_sha256_hex` and
   the CLI does not link `runtime/krypton_runtime.c`; `min`/`max`/
@@ -82,7 +87,30 @@ completion, and reports deadlocks as KRY5005 instead of blocking),
 and array bounds failures (KRY5006 with a location in the
 interpreter; an abort — stderr message in C, bare `abort()` in
 LLVM — natively, with the same program-visible effect of immediate
-termination).
+termination). Stage 4 refined integers follow the same policy:
+KRY5008 in the interpreter, abort natively (C prints the range
+diagnostic). KIR canonicalizes `i64[lo,hi]` to `i64` storage but
+carries the checks: lowering emits `checkrange` builtins at
+conversions into refined types (declarations, assignments, call
+arguments, returns, struct fields), and both backends implement
+them via `kr_check_i64_range`. Generic templates never reach a
+backend: the checker monomorphizes to ordinary declarations and
+every backend skips the template declarations.
+
+## Stage 5: code generation from KIR
+
+Both native backends now generate from the verified KIR module
+(`src/kirC.ts` for C, `src/kirLLVM.ts` for LLVM) rather than
+walking the AST. `emitC`/`emitLLVM` still re-check and run the
+KIR verification gate first (KRY0002), then lower and generate
+from the module; `emitCFromKir`/`emitLLVMFromKir` are the direct
+KIR entry points. The pre-Stage-5 AST-walking generators were
+retained dormant during the transition and deleted once CI's
+native LLVM runs confirmed the KIR-based emitter (PR #4, green).
+LLVM concurrency remains KRY3102. One ABI note: sha256 is called
+through the runtime's pointer-form `kr_sha256_hex_p`, because a
+by-value 24-byte `kr_string` is MEMORY-class (stack/sret) in the
+SysV C ABI but register-passed by a bare LLVM declaration.
 The conformance corpus deliberately avoids depending on the
 divergent corners; new corpus cases must pass on every available
 backend.

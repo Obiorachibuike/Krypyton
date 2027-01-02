@@ -16,17 +16,30 @@ target design (profiles, architectures, staged milestones), see
 3. **Types/modules/generics** — 🔶 v0.3: structs/enums/`match`,
    references, `chan<T>`/`task` types, and file modules (`import`).
    v0.4: fixed-size arrays `[T; N]` (literals, checked indexing,
-   bounds checks in all engines). Next: generics over
-   functions/types, then error-handling types.
+   bounds checks in all engines). Stage 4: generics over
+   functions/types by checker monomorphization, built-in
+   `Option<T>`/`Result<T, E>`, refinement-lite `i64[lo,hi]`, and
+   `needs { ... }` capability declarations (transitively enforced,
+   `--capabilities` grant profile). Next: closures, traits,
+   dynamic collections.
 4. **Ownership/borrowing** — 🔶 v0.3: full move checking plus
    `&`/`&mut` borrowing with non-lexical regions and KRY4xxx
    rejections; spawn transfer rules (no cross-thread references).
-   Remaining: deterministic drop/free of owned allocations,
-   reference struct fields, closures over borrows.
-5. **Typed IR + optimisation** — 🔶 v0.2 has a checked AST feeding
-   emitters directly. Next: a typed IR/CFG shared by backends,
-   constant folding (with the division-by-zero cases decided),
-   dead-code elimination in native output.
+   Stage 3: deterministic destruction of owned string/struct/array
+   values (`drop(x)`, KRY4015; `owned` strings in both native
+   backends; KIR exactly-once drops). Remaining: runtime drop
+   flags (conditionally consumed values currently leak on untaken
+   paths), channel/spawn-pack freeing, reference struct fields,
+   closures over borrows.
+5. **Typed IR + optimisation** — ✅ Stage 2: KIR (`src/kir.ts`) with
+   verifier, release optimiser (constant folding/CSE/DCE), text
+   dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`.
+   Stage 5: both native backends generate *from* KIR
+   (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries refinement
+   checks (`checkrange`). Legacy AST generators deleted after CI
+   native LLVM confirmed the KIR emitter. Next: liveness
+   analyses and native-output DCE (release mode through KIR),
+   removing the legacy generators.
 6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub
    Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
    reference lowering awaits CI re-verification. Remaining:
@@ -39,10 +52,13 @@ target design (profiles, architectures, staged milestones), see
    scaffold (KRY9001). Blocked on a Rust toolchain environment.
 8. **Runtime/standard library** — 🔶 built-ins + SHA-256, real
    minimal/standard profiles, channels, fixed-size arrays (v0.4).
-   Next: dynamic collections (vectors/maps), byte buffers,
+   v0.5.1: length-aware strings in all engines (byte length,
+   code-point `chars`/`slice`/`s[i]`, `+`/`+=` concatenation,
+   embedded NULs, strict UTF-8 source reading). Next: dynamic
+   collections (vectors/maps), byte buffers,
    io/fs/path/process/time modules behind a documented runtime ABI;
-   length-aware strings; embedded profile (freestanding emission
-   groundwork, EMBEDDED.md stages E1–E2, then HAL/RTOS).
+   embedded profile (freestanding emission groundwork, EMBEDDED.md
+   stages E1–E2, then HAL/RTOS).
 9. **Package manager/tooling** — 🔶 v0.3: manifest + lockfile +
    local-path `add`/`remove`/`update`/`audit`. Next: reproducible
    builds; registries/publishing last.

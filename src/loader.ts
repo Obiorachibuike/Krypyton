@@ -17,6 +17,20 @@ import { KryptonError } from "./token";
  * with KRY2005. The merged program has an empty `imports` list, so
  * the checker and backends see a single program.
  */
+/**
+ * Read a source file as strict UTF-8 (v0.5.1). Invalid byte sequences
+ * are rejected with KRY1004 instead of being silently replaced with
+ * U+FFFD, so a corrupted file can never change program meaning.
+ */
+export function readSourceText(absPath: string, line = 1, column = 1): string {
+  const bytes = readFileSync(absPath);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new KryptonError(`Source file '${absPath}' is not valid UTF-8`, line, column, "KRY1004");
+  }
+}
+
 export function loadProgramFromFile(rootPath: string): Program {
   const rootAbs = resolve(rootPath);
   const cache = new Map<string, Program>();
@@ -33,8 +47,9 @@ export function loadProgramFromFile(rootPath: string): Program {
     }
     let source: string;
     try {
-      source = readFileSync(absPath, "utf8");
-    } catch {
+      source = readSourceText(absPath, line, column);
+    } catch (e) {
+      if (e instanceof KryptonError) throw e;
       throw new KryptonError(`Cannot read source file '${absPath}'`, line, column, "KRY2005");
     }
     const program = new Parser(tokenize(source)).parse();

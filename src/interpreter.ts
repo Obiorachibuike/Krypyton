@@ -46,6 +46,12 @@ interface Task {
 
 const VOID_VALUE: TypedValue = { type: "void", value: undefined };
 
+/** Tombstone stored in a scope slot whose owning value was transferred
+ *  (moved) or destroyed (Stage 3 deterministic destruction). The
+ *  checker rejects later reads statically; this is a runtime backstop
+ *  and lets scope cleanup skip the slot (ownership lives elsewhere). */
+const MOVED_VALUE: TypedValue = { type: "moved", value: undefined };
+
 /**
  * Cooperative scheduler for spawned tasks. Execution is generator
  * based: a task runs until it blocks (empty channel receive or join
@@ -165,27 +171,48 @@ function sha256Hex(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");
 }
 
+function refinedBoundsOfString(s: string | undefined): [number, number] | null {
+  if (!s) return null;
+  const m = /^i64\[(-?\d+),\s*(-?\d+)\]$/.exec(s.trim());
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
 class Interpreter {
   private functions = new Map<string, FunctionDecl>();
   private enums = new Map<string, EnumDecl>();
+  private structs = new Map<string, Program["structs"][number]>();
   private scopes: Map<string, TypedValue>[] = [];
+  /** Declared refinement bounds per variable, keyed by scope identity
+   *  (Stage 4): scope map -> variable name -> [lo, hi]. */
+  private refinedByScope = new WeakMap<Map<string, TypedValue>, Map<string, [number, number]>>();
   /**
    * State shared between the main task and every spawned task: the
    * output sink and the scheduler. Scopes are per-task (each task runs
    * on its own Interpreter instance), so suspended tasks never see
    * each other's locals.
    */
-  private readonly shared: { output: string[]; scheduler: Scheduler };
+  private readonly shared: { output: string[]; scheduler: Scheduler; drops: number };
 
-  constructor(private readonly program: Program, shared?: { output: string[]; scheduler: Scheduler }) {
+  constructor(private readonly program: Program, shared?: { output: string[]; scheduler: Scheduler; drops: number }) {
     for (const fn of program.functions) this.functions.set(fn.name, fn);
     for (const e of program.enums) this.enums.set(e.name, e);
-    this.shared = shared ?? { output: [], scheduler: new Scheduler() };
+    for (const s of program.structs) this.structs.set(s.name, s);
+    this.shared = shared ?? { output: [], scheduler: new Scheduler(), drops: 0 };
+  }
+
+  /** Number of heap values destroyed so far (deterministic destruction). */
+  dropCount(): number {
+    return this.shared.drops;
   }
 
   private *mainTask(): Generator<YieldMsg, TypedValue> {
     this.scopes = [new Map()];
-    yield* this.execBlock(this.program.statements, false);
+    try {
+      yield* this.execBlock(this.program.statements, false);
+    } finally {
+      // Program exit destroys the top-level scope's owned values.
+      this.dropScopeValues(this.scopes[0]);
+    }
     return VOID_VALUE;
   }
 
@@ -220,9 +247,148 @@ class Interpreter {
   private lookup(name: string): TypedValue | undefined {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
       const v = this.scopes[i].get(name);
-      if (v !== undefined) return v;
+      if (v !== undefined) {
+        if (v.type === "moved") {
+          throw new KryptonError(`Use of moved value '${name}'`, 1, 1, "KRY4001");
+        }
+        return v;
+      }
     }
     return undefined;
+  }
+
+  // ---- deterministic destruction (Stage 3) ----
+
+  /** Runtime Copy test mirroring the checker's static one. */
+  private isCopyRuntime(tv: TypedValue): boolean {
+    const t = tv.type;
+    if (t === "i64" || t === "f64" || t === "bool" || t.startsWith("enum:")) return true;
+    if (t.startsWith("&mut")) return false;
+    if (t.startsWith("&")) return true;
+    if (t === "string" || t.startsWith("chan:") || t === "task") return false;
+    if (Array.isArray(tv.value)) return (tv.value as TypedValue[]).every((e) => this.isCopyRuntime(e));
+    const v = tv.value;
+    if (v !== null && typeof v === "object" && (v as StructValue).kind === "struct") {
+      return [...(v as StructValue).fields.values()].every((f) => this.isCopyRuntime(f));
+    }
+    return true;
+  }
+
+  /** Destroy one heap value: strings count once; structs/arrays recurse
+   *  into their fields/elements. Copy leaves and references/handles own
+   *  nothing and count zero. */
+  private dropValue(tv: TypedValue): void {
+    if (tv.type === "string") {
+      this.shared.drops++;
+      return;
+    }
+    const v = tv.value;
+    if (Array.isArray(v)) {
+      for (const e of v as TypedValue[]) this.dropValue(e);
+      return;
+    }
+    if (v !== null && typeof v === "object" && (v as StructValue).kind === "struct") {
+      for (const fv of (v as StructValue).fields.values()) this.dropValue(fv);
+    }
+  }
+
+  /** Apply the checker's static branch merge: variables moved on at
+   *  least one falling-through path of a just-executed if/while/match
+   *  are consumed afterwards, without counting a destruction for
+   *  paths that did not take them (matching the native backends'
+   *  static ownership merges exactly). Only runs on normal
+   *  completion; returns/errors unwind past it. */
+  private applyMovedAfter(names: string[] | undefined): void {
+    if (!names) return;
+    for (const name of names) {
+      const scope = this.scopeOf(name);
+      if (scope.has(name)) scope.set(name, MOVED_VALUE);
+    }
+  }
+
+  /** Runtime refinement check (Stage 4): refined i64 values must stay
+   *  within their declared bounds; violation is KRY5008 (native
+   *  backends abort with the same semantics). */
+  private checkRefined(tv: TypedValue, bounds: [number, number], line: number, column: number): void {
+    if (tv.type !== "i64") return;
+    const v = Number(tv.value as bigint);
+    if (v < bounds[0] || v > bounds[1]) {
+      throw new KryptonError(`Integer ${v} is outside the refined range i64[${bounds[0]},${bounds[1]}]`, line, column, "KRY5008");
+    }
+  }
+
+  private recordRefined(scope: Map<string, TypedValue>, name: string, bounds: [number, number]): void {
+    let m = this.refinedByScope.get(scope);
+    if (!m) { m = new Map(); this.refinedByScope.set(scope, m); }
+    m.set(name, bounds);
+  }
+
+  /** Declared refinement bounds for an assignment target place, if the
+   *  place's declared type is refined (variable, struct field, or
+   *  array element with a refined element type). */
+  private boundsForTarget(target: Expr): [number, number] | null {
+    if (target.kind === "variable") {
+      const scope = this.scopeOf(target.name);
+      return this.refinedByScope.get(scope)?.get(target.name) ?? null;
+    }
+    if (target.kind === "index") {
+      let root: Expr = target;
+      while (root.kind === "index" || root.kind === "field") root = root.object;
+      if (root.kind !== "variable") return null;
+      const rawRoot = this.lookup(root.name);
+      if (!rawRoot) return null;
+      const rootTv = this.deref(rawRoot);
+      if (rootTv.type.startsWith("arr:")) {
+        const elem = rootTv.type.slice(4, rootTv.type.lastIndexOf(":"));
+        return refinedBoundsOfString(elem);
+      }
+      return null;
+    }
+    if (target.kind === "field") {
+      const chain: string[] = [];
+      let cur: Expr = target;
+      while (cur.kind === "field") { chain.unshift(cur.name); cur = cur.object; }
+      if (cur.kind !== "variable") return null;
+      const rawCur = this.lookup(cur.name);
+      if (!rawCur) return null;
+      let tv = this.deref(rawCur);
+      for (let i = 0; i < chain.length; i++) {
+        if (tv.type !== "string" && !(tv.value && typeof tv.value === "object" && (tv.value as StructValue).kind === "struct")) return null;
+        const sv = tv.value as StructValue;
+        const decl = this.structs.get(sv.typeName);
+        const fieldDecl = decl?.fields.find((f) => f.name === chain[i]);
+        if (!fieldDecl) return null;
+        if (i === chain.length - 1) return refinedBoundsOfString(fieldDecl.type.name);
+        const next = sv.fields.get(chain[i]);
+        if (!next) return null;
+        tv = this.deref(next);
+      }
+      return null;
+    }
+    return null;
+  }
+
+  /** Mark a variable's slot consumed: its value now lives elsewhere. */
+  private consumeVar(name: string): void {
+    const scope = this.scopeOf(name);
+    if (scope.has(name)) scope.set(name, MOVED_VALUE);
+  }
+
+  /** Consume `expr`'s variable if it is a plain variable of non-Copy
+   *  type (the only shape the checker allows to move out of). */
+  private consumeIfVariable(expr: Expr, v: TypedValue): void {
+    if (expr.kind === "variable" && !this.isCopyRuntime(v)) this.consumeVar(expr.name);
+  }
+
+  /** Destroy every live value in a scope (reverse declaration order),
+   *  tombstoning entries so repeated cleanup is a no-op. */
+  private dropScopeValues(scope: Map<string, TypedValue>): void {
+    const entries = [...scope.entries()].reverse();
+    for (const [name, tv] of entries) {
+      if (tv.type === "moved") continue;
+      this.dropValue(tv);
+      scope.set(name, MOVED_VALUE);
+    }
   }
 
   private scopeOf(name: string): Map<string, TypedValue> {
@@ -251,6 +417,27 @@ class Interpreter {
       throw new KryptonError(`Array index ${idx} out of bounds for array of length ${arr.length}`, expr.line, expr.column, "KRY5006");
     }
     return Number(idx);
+  }
+
+  /** Unicode code points of a string (v0.5.1 string model). */
+  private codePoints(s: string): string[] {
+    return [...s];
+  }
+
+  private stringAt(s: string, idx: bigint, expr: Expr): string {
+    const points = this.codePoints(s);
+    if (idx < 0n || idx >= BigInt(points.length)) {
+      throw new KryptonError(`String index ${idx} out of bounds for string of ${points.length} character(s)`, expr.line, expr.column, "KRY5007");
+    }
+    return points[Number(idx)];
+  }
+
+  private stringSlice(s: string, start: bigint, end: bigint, line: number, column: number): string {
+    const points = this.codePoints(s);
+    if (start < 0n || end < start || end > BigInt(points.length)) {
+      throw new KryptonError(`String slice [${start}, ${end}) out of bounds for string of ${points.length} character(s)`, line, column, "KRY5007");
+    }
+    return points.slice(Number(start), Number(end)).join("");
   }
 
   private structFieldsOf(tv: TypedValue): Map<string, TypedValue> {
@@ -360,7 +547,12 @@ class Interpreter {
     try {
       for (const stmt of stmts) yield* this.exec(stmt);
     } finally {
-      if (newScope) this.scopes.pop();
+      // Scope exit destroys the scope's owned values on every path:
+      // normal completion, early return (ReturnSignal), and errors.
+      if (newScope) {
+        this.dropScopeValues(this.scopes[this.scopes.length - 1]);
+        this.scopes.pop();
+      }
     }
   }
 
@@ -368,6 +560,14 @@ class Interpreter {
     switch (stmt.kind) {
       case "declaration": {
         const v = yield* this.eval(stmt.value);
+        // Initializing from a non-Copy variable moves it (consumed
+        // before binding, so `let x = x` moves an outer x correctly).
+        this.consumeIfVariable(stmt.value, v);
+        const bounds = refinedBoundsOfString(stmt.declaredType?.name);
+        if (bounds) {
+          this.checkRefined(v, bounds, stmt.line, stmt.column);
+          this.recordRefined(this.scopes[this.scopes.length - 1], stmt.name, bounds);
+        }
         this.scopes[this.scopes.length - 1].set(stmt.name, cloneValue(v));
         return;
       }
@@ -378,12 +578,34 @@ class Interpreter {
       case "assignment": {
         if (stmt.operator === "=") {
           const value = yield* this.eval(stmt.value);
-          yield* this.setPlace(stmt.target, value);
+          const ref = yield* this.placeRef(stmt.target);
+          // Self-assignment of a whole variable (`x = x`) is a no-op:
+          // the value already occupies the slot and keeps its owner.
+          const selfAssign =
+            stmt.target.kind === "variable" && stmt.value.kind === "variable" && stmt.target.name === stmt.value.name;
+          if (!selfAssign) {
+            // RHS evaluated first (it may borrow the target); then the
+            // overwritten value is destroyed before the store.
+            this.consumeIfVariable(stmt.value, value);
+            const old = refGet(ref);
+            if (old) this.dropValue(old);
+          }
+          const bounds = this.boundsForTarget(stmt.target);
+          if (bounds) this.checkRefined(value, bounds, stmt.line, stmt.column);
+          refSet(ref, cloneValue(value));
         } else {
           const current = yield* this.getPlace(stmt.target);
           const rhs = yield* this.eval(stmt.value);
           const op = stmt.operator[0];
-          const result = this.arithmetic(op as "+" | "-" | "*" | "/" | "%", current, rhs, stmt.line, stmt.column);
+          const rhsValue = this.deref(rhs);
+          const result = op === "+" && current.type === "string" && rhsValue.type === "string"
+            ? { type: "string", value: (current.value as string) + (rhsValue.value as string) }
+            : this.arithmetic(op as "+" | "-" | "*" | "/" | "%", current, rhs, stmt.line, stmt.column);
+          // The replaced value (e.g. a string buffer) is destroyed
+          // after the new value has been computed from it.
+          this.dropValue(current);
+          const bounds = this.boundsForTarget(stmt.target);
+          if (bounds) this.checkRefined(result, bounds, stmt.line, stmt.column);
           yield* this.setPlace(stmt.target, result);
         }
         return;
@@ -395,10 +617,12 @@ class Interpreter {
       case "if": {
         if ((yield* this.eval(stmt.condition)).value === true) yield* this.execBlock(stmt.thenBranch, true);
         else if (stmt.elseBranch) yield* this.execBlock(stmt.elseBranch, true);
+        this.applyMovedAfter(stmt.movedAfter);
         return;
       }
       case "while": {
         while ((yield* this.eval(stmt.condition)).value === true) yield* this.execBlock(stmt.body, true);
+        this.applyMovedAfter(stmt.movedAfter);
         return;
       }
       case "match": {
@@ -409,10 +633,15 @@ class Interpreter {
             break;
           }
         }
+        this.applyMovedAfter(stmt.movedAfter);
         return;
       }
       case "return": {
-        throw new ReturnSignal(stmt.value ? yield* this.eval(stmt.value) : { type: "void", value: undefined });
+        if (!stmt.value) throw new ReturnSignal({ type: "void", value: undefined });
+        const v = yield* this.eval(stmt.value);
+        // Returning a non-Copy variable transfers ownership to the caller.
+        this.consumeIfVariable(stmt.value, v);
+        throw new ReturnSignal(v);
       }
       case "block": {
         yield* this.execBlock(stmt.statements, true);
@@ -470,18 +699,32 @@ class Interpreter {
       }
       case "structLiteral": {
         const fields = new Map<string, TypedValue>();
-        for (const f of expr.fields) fields.set(f.name, cloneValue(yield* this.eval(f.value)));
+        const decl = this.structs.get(expr.typeName);
+        for (const f of expr.fields) {
+          const v = yield* this.eval(f.value);
+          this.consumeIfVariable(f.value, v);
+          const bounds = refinedBoundsOfString(decl?.fields.find((df) => df.name === f.name)?.type.name);
+          if (bounds) this.checkRefined(v, bounds, f.line, f.column);
+          fields.set(f.name, cloneValue(v));
+        }
         return { type: `struct:${expr.typeName}`, value: { kind: "struct", typeName: expr.typeName, fields } };
       }
       case "index": {
         const idx = (yield* this.eval(expr.index)).value as bigint;
         const obj = this.deref(yield* this.eval(expr.object));
+        if (obj.type === "string") {
+          return { type: "string", value: this.stringAt(obj.value as string, idx, expr) };
+        }
         const arr = obj.value as TypedValue[];
         return cloneValue(arr[this.arrayBounds(arr, idx, expr)]);
       }
       case "arrayLiteral": {
         const elements: TypedValue[] = [];
-        for (const el of expr.elements) elements.push(cloneValue(yield* this.eval(el)));
+        for (const el of expr.elements) {
+          const v = yield* this.eval(el);
+          this.consumeIfVariable(el, v);
+          elements.push(cloneValue(v));
+        }
         return { type: `arr:${elements[0].type}:${elements.length}`, value: elements };
       }
       case "unary": return yield* this.evalUnary(expr);
@@ -494,7 +737,11 @@ class Interpreter {
 
   private *evalSpawn(expr: Extract<Expr, { kind: "spawn" }>): Generator<YieldMsg, TypedValue> {
     const args: TypedValue[] = [];
-    for (const a of expr.args) args.push(yield* this.eval(a));
+    for (const a of expr.args) {
+      const v = yield* this.eval(a);
+      args.push(v);
+      this.consumeIfVariable(a, v); // spawn arguments transfer ownership
+    }
     const child = new Interpreter(this.program, this.shared);
     const task = this.shared.scheduler.add(child.callFunction(expr.name, args, expr.line, expr.column), expr.line, expr.column);
     return { type: "task", value: task };
@@ -556,12 +803,39 @@ class Interpreter {
       const value = op === "<" ? cmp < 0 : op === "<=" ? cmp <= 0 : op === ">" ? cmp > 0 : cmp >= 0;
       return { type: "bool", value };
     }
+    if (op === "+" && this.deref(l).type === "string" && this.deref(r).type === "string") {
+      return { type: "string", value: (this.deref(l).value as string) + (this.deref(r).value as string) };
+    }
     return this.arithmetic(op as "+" | "-" | "*" | "/" | "%", l, r, expr.line, expr.column);
+  }
+
+  /** Whether argument `i` of `callee` transfers ownership (mirrors the
+   *  checker): user functions own their by-value arguments; `send`
+   *  owns the sent value; `join`/`drop` consume their argument; every
+   *  other built-in borrows its arguments. */
+  private argTransfers(callee: string, i: number): boolean {
+    switch (callee) {
+      case "drop": return i === 0;
+      case "send": return i === 1;
+      case "join": return i === 0;
+      case "unwrapOr": return true; // consumes the Option/Result and the fallback
+      case "len": case "chars": case "slice": case "sha256":
+      case "abs": case "min": case "max": case "i64": case "f64":
+      case "recv": case "dup":
+      case "isSome": case "isNone": case "isOk": case "isErr":
+        return false;
+      default:
+        return true;
+    }
   }
 
   private *evalCall(expr: Extract<Expr, { kind: "call" }>): Generator<YieldMsg, TypedValue> {
     const args: TypedValue[] = [];
-    for (const a of expr.args) args.push(yield* this.eval(a));
+    for (let i = 0; i < expr.args.length; i++) {
+      const v = yield* this.eval(expr.args[i]);
+      args.push(v);
+      if (this.argTransfers(expr.callee, i)) this.consumeIfVariable(expr.args[i], v);
+    }
     const builtin = yield* this.evalBuiltin(expr.callee, args, expr.line, expr.column);
     if (builtin) return builtin;
     if (!this.functions.has(expr.callee)) {
@@ -575,15 +849,26 @@ class Interpreter {
     if (!fn) throw new KryptonError(`Unknown function '${name}'`, line, column, "KRY3006");
     const frame = new Map<string, TypedValue>();
     for (let i = 0; i < fn.params.length; i++) {
+      const bounds = refinedBoundsOfString(fn.params[i].type.name);
+      if (bounds) this.checkRefined(args[i], bounds, line, column);
       frame.set(fn.params[i].name, cloneValue(args[i]));
+      if (bounds) this.recordRefined(frame, fn.params[i].name, bounds);
     }
     this.scopes.push(frame);
     try {
       yield* this.execBlock(fn.body, false);
     } catch (e) {
-      if (e instanceof ReturnSignal) return e.value;
+      if (e instanceof ReturnSignal) {
+        const bounds = refinedBoundsOfString(fn.returnType.name);
+        if (bounds) this.checkRefined(e.value, bounds, fn.line, fn.column);
+        return e.value;
+      }
       throw e;
     } finally {
+      // Frame destruction on every exit path (normal, early return,
+      // error). A returned variable was consumed at the return site,
+      // so it is not destroyed here — ownership passed to the caller.
+      this.dropScopeValues(frame);
       this.scopes.pop();
     }
     if (fn.returnType.name === "void") return { type: "void", value: undefined };
@@ -603,6 +888,16 @@ class Interpreter {
       case "sha256": {
         const s = this.deref(args[0]).value as string;
         return { type: "string", value: sha256Hex(s) };
+      }
+      case "chars": {
+        const s = this.deref(args[0]).value as string;
+        return { type: "i64", value: BigInt(this.codePoints(s).length) };
+      }
+      case "slice": {
+        const s = this.deref(args[0]).value as string;
+        const a = args[1].value as bigint;
+        const b = args.length === 3 ? (args[2].value as bigint) : BigInt(this.codePoints(s).length);
+        return { type: "string", value: this.stringSlice(s, a, b, line, column) };
       }
       case "abs":
         return args[0].type === "i64"
@@ -641,6 +936,28 @@ class Interpreter {
         // Channel handles are shared references; duplicating returns
         // another handle to the same queue.
         return args[0];
+      case "drop":
+        // Deterministic destruction: the argument was consumed by the
+        // caller-side transfer rule in evalCall; destroy it now.
+        this.dropValue(args[0]);
+        return VOID_VALUE;
+      case "isSome": case "isNone": case "isOk": case "isErr": {
+        const arg = this.deref(args[0]);
+        const sv = arg.value as StructValue;
+        const tag = sv?.fields?.get("tag");
+        const isOne = tag !== undefined && Number(tag.value as bigint) === 1;
+        const present = name === "isSome" || name === "isOk" ? isOne : !isOne;
+        return { type: "bool", value: present };
+      }
+      case "unwrapOr": {
+        const arg = this.deref(args[0]);
+        const sv = arg.value as StructValue;
+        const tag = sv.fields.get("tag");
+        const present = tag !== undefined && Number(tag.value as bigint) === 1;
+        if (!present) return args[1];
+        const payload = sv.fields.get("value") ?? sv.fields.get("ok");
+        return payload ?? args[1];
+      }
       default:
         return undefined;
     }
@@ -655,6 +972,27 @@ export function interpret(program: Program, options?: CheckOptions): string[] {
   try {
     checkProgram(program, options);
     return new Interpreter(program).run();
+  } catch (e) {
+    if (e instanceof RangeError) throw new KryptonError("Recursion limit exceeded in the interpreter", 1, 1, "KRY5002");
+    throw e;
+  }
+}
+
+export interface InterpretStats {
+  output: string[];
+  /** Heap values destroyed by deterministic destruction (Stage 3):
+   *  one per string destroyed, recursing into structs/arrays. */
+  drops: number;
+}
+
+/** Like `interpret`, but also reports how many heap values were
+ *  destroyed — the observable evidence of exactly-once destruction. */
+export function interpretWithStats(program: Program, options?: CheckOptions): InterpretStats {
+  try {
+    checkProgram(program, options);
+    const interp = new Interpreter(program);
+    const output = interp.run();
+    return { output, drops: interp.dropCount() };
   } catch (e) {
     if (e instanceof RangeError) throw new KryptonError("Recursion limit exceeded in the interpreter", 1, 1, "KRY5002");
     throw e;

@@ -121,7 +121,7 @@ test('diagnostics carry the real source location, not 1:1', () => {
 });
 
 test('type errors: annotation mismatch, condition type, return rules', () => {
-  assert.throws(() => check(`let x: i64 = 1.5;`), /KRY3004.*Cannot assign f64 to i64/);
+  assert.throws(() => check(`let x: i64 = 1.5;`), /KRY3004.*Cannot assign f64 to variable 'x' of type i64/);
   assert.throws(() => check(`if 1 { say 1; }`), /KRY3019/);
   assert.throws(() => check(`fn f() -> i64 { return "x"; }`), /KRY3008/);
   assert.throws(() => check(`fn f(x: i64) -> i64 { if x > 0 { return 1; } } say f(1);`), /KRY3012/);

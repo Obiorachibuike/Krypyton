@@ -46,7 +46,8 @@ cli               src/cli.ts        commands, tool discovery, diagnostics
   plausible-but-wrong IR.
 - **TypeScript front end, native artifacts.** `dist/cli.js` is only
   the compiler; built executables are standalone machine code linked
-  against libc (printf/strlen/strcmp/fabs) plus the Krypton runtime.
+  against libc (printf/fwrite/memcmp/fabs, malloc/memcpy for
+  string concatenation) plus the Krypton runtime.
 - **Two native backends behind one interface** (`src/backend.ts`):
   LLVM (default; requires Clang 17+ for opaque-pointer IR) and C
   (requires any C11 compiler). The C backend exists because it makes

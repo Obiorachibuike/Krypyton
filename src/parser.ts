@@ -1,6 +1,6 @@
 import {
   AssignmentOperator, BinaryOperator, EnumDecl, Expr, FunctionDecl, ImportDecl,
-  MatchArm, Parameter, Program, Statement, StructDecl, TypeRef,
+  MatchArm, Parameter, Program, ResolvedType, Statement, StructDecl, TypeRef,
 } from "./ast";
 import { KryptonError, Token } from "./token";
 
@@ -36,8 +36,41 @@ export class Parser {
     return { path: path.lexeme, line: keyword.line, column: keyword.column };
   }
 
+  /** Optional `<T, U>` type-parameter list after a declaration name. */
+  private typeParamList(): { name: string; line: number; column: number }[] | undefined {
+    if (!this.check("less")) return undefined;
+    this.advance(); // '<'
+    const params: { name: string; line: number; column: number }[] = [];
+    do {
+      const p = this.consume("identifier", "Expected a type parameter name (for example <T>)");
+      params.push({ name: p.lexeme, line: p.line, column: p.column });
+    } while (this.match("comma"));
+    this.consume("greater", "Expected '>' after type parameters");
+    return params;
+  }
+
+  /** Speculative `<T, ...>` call type arguments: only when a type
+   *  list is directly followed by '('. Rewinds on any mismatch so
+   *  comparisons like `a < b > (c)` still parse as expressions. */
+  private tryCallTypeArgs(): string[] | undefined {
+    if (!this.check("less")) return undefined;
+    const save = this.current;
+    try {
+      this.advance(); // '<'
+      const args: string[] = [];
+      do { args.push(this.typeRef().name); } while (this.match("comma"));
+      this.consume("greater", "Expected '>' after type arguments");
+      if (!this.check("leftParen")) { this.current = save; return undefined; }
+      return args;
+    } catch {
+      this.current = save;
+      return undefined;
+    }
+  }
+
   private structDecl(keyword: Token): StructDecl {
     const name = this.consume("identifier", "Expected a struct name after 'struct'");
+    const typeParams = this.typeParamList();
     this.consume("leftBrace", "Expected '{' after struct name");
     const fields: StructDecl["fields"] = [];
     while (!this.check("rightBrace") && !this.check("eof")) {
@@ -48,7 +81,7 @@ export class Parser {
       if (!this.match("comma")) break;
     }
     this.consume("rightBrace", "Expected '}' after struct fields");
-    return { name: name.lexeme, fields, line: keyword.line, column: keyword.column };
+    return { name: name.lexeme, typeParams, fields, line: keyword.line, column: keyword.column };
   }
 
   private enumDecl(keyword: Token): EnumDecl {
@@ -66,6 +99,7 @@ export class Parser {
 
   private functionDecl(keyword: Token): FunctionDecl {
     const name = this.consume("identifier", "Expected a function name after 'fn'");
+    const typeParams = this.typeParamList();
     this.consume("leftParen", "Expected '(' after function name");
     const params: Parameter[] = [];
     if (!this.check("rightParen")) {
@@ -79,8 +113,23 @@ export class Parser {
     this.consume("rightParen", "Expected ')' after parameter list");
     let returnType: TypeRef = { name: "void", line: keyword.line, column: keyword.column };
     if (this.match("arrow")) returnType = this.typeRef();
+    // Optional capability clause: `needs { io, hash }` (Stage 4).
+    // `needs` lexes as an identifier; it is only special here.
+    let needs: { name: string; line: number; column: number }[] | undefined;
+    if (this.check("identifier") && this.peek().lexeme === "needs") {
+      this.advance();
+      this.consume("leftBrace", "Expected '{' after 'needs'");
+      needs = [];
+      if (!this.check("rightBrace")) {
+        do {
+          const c = this.consume("identifier", "Expected a capability name in needs { ... }");
+          needs.push({ name: c.lexeme, line: c.line, column: c.column });
+        } while (this.match("comma"));
+      }
+      this.consume("rightBrace", "Expected '}' after capability list");
+    }
     const body = this.block();
-    return { name: name.lexeme, params, returnType, body, line: keyword.line, column: keyword.column };
+    return { name: name.lexeme, typeParams, params, returnType, needs, body, line: keyword.line, column: keyword.column };
   }
 
   private typeRef(): TypeRef {
@@ -98,13 +147,34 @@ export class Parser {
       return { name: `${prefix}[${elem.name}; ${lenTok.lexeme}]`, line: start.line, column: start.column };
     }
     const tok = this.consume("identifier", "Expected a type name");
-    // Channel type: chan<elem>. The element name is kept in written
-    // form; the checker restricts it to i64/f64/bool in v0.3.
-    if (tok.lexeme === "chan" && this.check("less")) {
+    // Bounded-integer refinement (Stage 4): i64[lo, hi], e.g. i64[0, 255].
+    // The canonical written form has no spaces; the checker resolves
+    // it to the same canonical resolved form.
+    if (tok.lexeme === "i64" && this.check("leftBrack")) {
+      this.advance(); // '['
+      const bound = (): string => {
+        const neg = this.match("minus");
+        const n = this.consume("number", "Expected an integer bound in i64[lo, hi]");
+        if (!/^\d+$/.test(n.lexeme)) this.fail(n, "Refinement bounds must be decimal integers");
+        return neg ? `-${n.lexeme}` : n.lexeme;
+      };
+      const lo = bound();
+      this.consume("comma", "Expected ',' between refinement bounds");
+      const hi = bound();
+      this.consume("rightBrack", "Expected ']' after refinement bounds");
+      return { name: `${prefix}i64[${lo},${hi}]`, line: start.line, column: start.column };
+    }
+    // Generic type arguments (Stage 4): Pair<i64>, Option<string>,
+    // chan<i64>. Kept in written form; the checker validates arity
+    // and resolves each argument.
+    if (this.check("less")) {
       this.advance(); // '<'
-      const elem = this.typeRef();
-      this.consume("greater", "Expected '>' after channel element type");
-      return { name: `${prefix}chan<${elem.name}>`, line: start.line, column: start.column };
+      const args: string[] = [];
+      do {
+        args.push(this.typeRef().name);
+      } while (this.match("comma"));
+      this.consume("greater", "Expected '>' after type arguments");
+      return { name: `${prefix}${tok.lexeme}<${args.join(", ")}>`, line: start.line, column: start.column };
     }
     // Primitive names are validated here; named struct/enum types are
     // validated by the checker, which knows the declared types.
@@ -359,6 +429,7 @@ export class Parser {
         expr = { kind: "index", object: expr, index, line: open.line, column: open.column };
         continue;
       }
+      const callTypeArgs = expr.kind === "variable" ? this.tryCallTypeArgs() : undefined;
       if (this.check("leftParen")) {
         if (expr.kind !== "variable") this.fail(this.peek(), "Only a named function can be called in Krypton v0.4");
         this.advance();
@@ -367,7 +438,7 @@ export class Parser {
           do { args.push(this.expression()); } while (this.match("comma"));
         }
         this.consume("rightParen", "Expected ')' after call arguments");
-        expr = { kind: "call", callee: expr.name, args, line: expr.line, column: expr.column };
+        expr = { kind: "call", callee: expr.name, args, ...(callTypeArgs ? { typeArgs: callTypeArgs as ResolvedType[] } : {}), line: expr.line, column: expr.column };
         continue;
       }
       break;
@@ -398,13 +469,14 @@ export class Parser {
     if (this.match("spawn")) {
       const t = this.previous();
       const nameTok = this.consume("identifier", "Expected a function name after 'spawn' (for example: spawn worker(chan))");
+      const spawnTypeArgs = this.tryCallTypeArgs();
       this.consume("leftParen", "Expected '(' after spawned function name");
       const args: Expr[] = [];
       if (!this.check("rightParen")) {
         do { args.push(this.expression()); } while (this.match("comma"));
       }
       this.consume("rightParen", "Expected ')' after spawn arguments");
-      return { kind: "spawn", name: nameTok.lexeme, args, line: t.line, column: t.column };
+      return { kind: "spawn", name: nameTok.lexeme, args, ...(spawnTypeArgs ? { typeArgs: spawnTypeArgs as ResolvedType[] } : {}), line: t.line, column: t.column };
     }
     if (this.match("identifier")) {
       const t = this.previous();
@@ -417,11 +489,36 @@ export class Parser {
         this.consume("rightParen", "Expected '()' after chan<elem> (channel creation takes no arguments)");
         return { kind: "chanCreate", elem: elem.name, line: t.line, column: t.column };
       }
-      // Struct literal lookahead: Name { field: value, ... }
-      const afterName = this.tokens[this.current];
-      const afterBrace = this.tokens[this.current + 1];
-      const afterField = this.tokens[this.current + 2];
-      if (afterName?.kind === "leftBrace" && afterBrace?.kind === "identifier" && afterField?.kind === "colon") {
+      // Struct literal lookahead: Name { field: value, ... } or
+      // Name<args> { ... } (generic instantiation, Stage 4). For the
+      // generic form, scan ahead for the matching '>' followed by
+      // '{' ident ':' without consuming anything (a '<' here could
+      // otherwise be a comparison in the enclosing expression).
+      let typeName = t.lexeme;
+      let isLiteral = false;
+      const at = (i: number) => this.tokens[i];
+      if (at(this.current)?.kind === "leftBrace" && at(this.current + 1)?.kind === "identifier" && at(this.current + 2)?.kind === "colon") {
+        isLiteral = true;
+      } else if (at(this.current)?.kind === "less") {
+        let depth = 0;
+        let j = this.current;
+        while (j < this.tokens.length) {
+          const k = this.tokens[j].kind;
+          if (k === "less") depth++;
+          else if (k === "greater") { depth--; if (depth === 0) break; }
+          else if (k === "eof") break;
+          j++;
+        }
+        if (depth === 0 && at(j + 1)?.kind === "leftBrace" && at(j + 2)?.kind === "identifier" && at(j + 3)?.kind === "colon") {
+          this.advance(); // '<'
+          const args: string[] = [];
+          do { args.push(this.typeRef().name); } while (this.match("comma"));
+          this.consume("greater", "Expected '>' after type arguments in struct literal");
+          typeName = `${t.lexeme}<${args.join(", ")}>`;
+          isLiteral = true;
+        }
+      }
+      if (isLiteral) {
         this.advance(); // consume '{'
         const fields: Extract<Expr, { kind: "structLiteral" }>["fields"] = [];
         do {
@@ -431,7 +528,7 @@ export class Parser {
           fields.push({ name: fname.lexeme, value, line: fname.line, column: fname.column });
         } while (this.match("comma"));
         this.consume("rightBrace", "Expected '}' after struct literal fields");
-        return { kind: "structLiteral", typeName: t.lexeme, fields, line: t.line, column: t.column };
+        return { kind: "structLiteral", typeName, fields, line: t.line, column: t.column };
       }
       return { kind: "variable", name: t.lexeme, line: t.line, column: t.column };
     }

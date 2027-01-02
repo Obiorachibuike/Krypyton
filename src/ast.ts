@@ -35,12 +35,12 @@ export type Expr =
   | { kind: "unary"; operator: UnaryOperator; operand: Expr; line: number; column: number }
   | { kind: "reference"; mutable: boolean; operand: Expr; line: number; column: number }
   | { kind: "field"; object: Expr; name: string; line: number; column: number }
-  | { kind: "structLiteral"; typeName: string; fields: { name: string; value: Expr; line: number; column: number }[]; line: number; column: number }
+  | { kind: "structLiteral"; typeName: string; fields: { name: string; value: Expr; line: number; column: number }[]; typeArgs?: ResolvedType[]; line: number; column: number }
   | { kind: "binary"; operator: BinaryOperator; left: Expr; right: Expr; line: number; column: number }
-  | { kind: "call"; callee: string; args: Expr[]; line: number; column: number }
+  | { kind: "call"; callee: string; args: Expr[]; typeArgs?: ResolvedType[]; line: number; column: number }
   | { kind: "index"; object: Expr; index: Expr; line: number; column: number }
   | { kind: "arrayLiteral"; elements: Expr[]; line: number; column: number }
-  | { kind: "spawn"; name: string; args: Expr[]; line: number; column: number }
+  | { kind: "spawn"; name: string; args: Expr[]; typeArgs?: ResolvedType[]; line: number; column: number }
   | { kind: "chanCreate"; elem: string; line: number; column: number };
 
 export type AssignmentOperator = "=" | "+=" | "-=" | "*=" | "/=" | "%=";
@@ -58,10 +58,10 @@ export type Statement =
   | { kind: "say"; value: Expr; line: number; column: number }
   | { kind: "assignment"; target: Expr; operator: AssignmentOperator; value: Expr; line: number; column: number }
   | { kind: "expression"; value: Expr; line: number; column: number }
-  | { kind: "if"; condition: Expr; thenBranch: Statement[]; elseBranch?: Statement[]; line: number; column: number }
-  | { kind: "while"; condition: Expr; body: Statement[]; line: number; column: number }
+  | { kind: "if"; condition: Expr; thenBranch: Statement[]; elseBranch?: Statement[]; movedAfter?: string[]; line: number; column: number }
+  | { kind: "while"; condition: Expr; body: Statement[]; movedAfter?: string[]; line: number; column: number }
   | { kind: "return"; value?: Expr; line: number; column: number }
-  | { kind: "match"; subject: Expr; arms: MatchArm[]; line: number; column: number }
+  | { kind: "match"; subject: Expr; arms: MatchArm[]; movedAfter?: string[]; line: number; column: number }
   | { kind: "block"; statements: Statement[]; line: number; column: number };
 
 export interface Parameter {
@@ -71,10 +71,21 @@ export interface Parameter {
   column: number;
 }
 
+export interface CapabilityNeed {
+  name: string;
+  line: number;
+  column: number;
+}
+
 export interface FunctionDecl {
   name: string;
+  /** Generic type parameters (`fn id<T>(x: T) -> T`), Stage 4. */
+  typeParams?: { name: string; line: number; column: number }[];
   params: Parameter[];
   returnType: TypeRef;
+  /** Declared capabilities (`needs { io, hash }`); undefined = no clause
+   *  (legacy, unchecked), present (possibly empty) = enforced. */
+  needs?: CapabilityNeed[];
   body: Statement[];
   line: number;
   column: number;
@@ -89,6 +100,8 @@ export interface StructField {
 
 export interface StructDecl {
   name: string;
+  /** Generic type parameters (`struct Pair<T> { ... }`), Stage 4. */
+  typeParams?: { name: string; line: number; column: number }[];
   fields: StructField[];
   line: number;
   column: number;

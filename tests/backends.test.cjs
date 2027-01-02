@@ -16,15 +16,16 @@ const HAS_CLANG = hasTool('clang');
 
 test('LLVM: mixed int/float arithmetic emits a real sitofp instruction', () => {
   const ir = kr.emitLLVM(parse(`say 1 + 2.5; say 7.0 / 2;`));
-  assert.match(ir, /%v\d+ = sitofp i64 1 to double/);
-  assert.match(ir, /fdiv double 7\.0,/);
+  assert.match(ir, /%v\d+ = sitofp i64 %v\d+ to double/); // Stage 5: KIR cast on SSA temp
+  assert.match(ir, /fdiv double %v\d+, %v\d+/); // Stage 5: SSA operands (no type on 2nd operand)
   assert.doesNotMatch(ir, /fadd double [^\n]*sitofp/);
 });
 
-test('LLVM: user strings are never used as the printf format string', () => {
+test('LLVM: user strings print via fwrite with explicit length, never as the printf format', () => {
   const ir = kr.emitLLVM(parse(`say "%s %d %%n";`));
-  assert.match(ir, /@\.fmt\.str = .*"%s/);
-  assert.match(ir, /@printf\(ptr @\.fmt\.str, ptr @\.str0\)/);
+  assert.match(ir, /@\.kstr0 = private unnamed_addr constant \[10 x i8\] c\"%s %d %%n\\00\"/); // Stage 5: KIR string const global
+  assert.match(ir, /call i64 @fwrite\(ptr %t\d+, i64 1, i64 %t\d+, ptr %t\d+\)/);
+  assert.doesNotMatch(ir, /@printf\(ptr @\.fmt\.str, ptr @\.kstr0\)/);
 });
 
 test('LLVM: booleans print via select between "true" and "false"', () => {
@@ -38,21 +39,22 @@ fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
 let i: i64 = 0;
 while i < 3 && fib(i) >= 0 { i += 1; }
 say i;`));
-  assert.match(ir, /define i64 @fib\(i64 %a0\)/);
-  assert.match(ir, /phi i1/);
-  assert.match(ir, /br label %L\d+/);
+  assert.match(ir, /define i64 @fib\(i64 %v0\)/); // Stage 5: KIR SSA params
+  assert.match(ir, /br i1 %v\d+, label %L_/); // Stage 5: short-circuit via KIR branches
+  assert.match(ir, /br label %L_b\d+/); // Stage 5: KIR block labels
 });
 
-test('LLVM: string equality compares contents with strcmp', () => {
+test('LLVM: string equality compares length and bytes with memcmp (length-aware)', () => {
   const ir = kr.emitLLVM(parse(`say "a" == "b";`));
-  assert.match(ir, /call i32 @strcmp/);
+  assert.match(ir, /define i1 @kr_str_eq/); assert.match(ir, /call i32 @memcmp/); // Stage 5: length-aware eq helper
+  assert.doesNotMatch(ir, /@strcmp\(/);
 });
 
 test('C backend: generated source is self-contained C11 with runtime declarations', () => {
   const c = kr.emitC(parse(`fn f(x: i64) -> i64 { return x + 1; } say f(1); say sha256("abc");`));
   assert.match(c, /#include <stdio\.h>/);
   assert.match(c, /kr_sha256_hex/);
-  assert.match(c, /long long kr_fn_f\(long long kr_v_x_0\)/);
+  assert.match(c, /long long kr_fn_f\(long long v0\)/); // Stage 5: KIR SSA params
   assert.match(c, /int main\(void\)/);
 });
 
