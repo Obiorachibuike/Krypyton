@@ -47,6 +47,21 @@ match d {
 }`,
     output: "13\n4\nEast",
   },
+  methods: {
+    file: "methods.kr",
+    code: `struct Person { name: string, age: i64 }
+impl Person {
+  fn new(name: string, age: i64) -> Person { return Person { name: name, age: age }; }
+  fn greet(&self) -> string { return "Hello, " + self.name; }
+  fn birthday(&mut self) -> void { self.age = self.age + 1; }
+}
+
+let p = Person.new("Ada", 36);
+say p.greet();
+p.birthday();
+say p.age;`,
+    output: "Hello, Ada\n37",
+  },
   generics: {
     file: "generics.kr",
     code: `fn id<T>(x: T) -> T { return x; }
@@ -205,7 +220,7 @@ export default function Landing() {
     <main>
       <div className="wrap hero">
         <span className="badge">
-          STATICTALLY TYPED · OWNERSHIP · NATIVE C &amp; LLVM
+          STATICALLY TYPED · OWNERSHIP · NATIVE C &amp; LLVM
         </span>
         <h1>
           Systems programming with{" "}
@@ -214,8 +229,9 @@ export default function Landing() {
         <p className="lead">
           Krypton is a compiled, general-purpose language inspired by Rust's
           ownership and borrowing — with deterministic destruction, generics,{" "}
-          <code>Option</code>/<code>Result</code>, refinement-lite bounded
-          integers, capability declarations, and two verified native backends.
+          <code>Option</code>/<code>Result</code>, methods via{" "}
+          <code>impl</code> blocks, refinement-lite bounded integers,
+          capability declarations, and two verified native backends.
         </p>
         <div className="hero-cta">
           <Link className="btn btn-primary" to="/docs">
@@ -268,6 +284,7 @@ export default function Landing() {
             {[
               ["functions", "Functions"],
               ["structs", "Structs & match"],
+              ["methods", "Methods & impl"],
               ["generics", "Generics & Option"],
               ["concurrency", "Concurrency"],
             ].map(([id, label]) => (
@@ -357,6 +374,132 @@ export default function Landing() {
         </div>
       </section>
 
+      <section className="block" id="learn">
+        <div className="wrap">
+          <h2>Learn the language, section by section</h2>
+          <p className="sub">
+            The documentation explains every feature — variables, functions,
+            types, structs, ownership, concurrency — with examples you can
+            run. Every snippet is executed by the test suite, so what you
+            read is exactly what runs:
+          </p>
+          <div className="grid">
+            {[
+              [
+                "/docs#variables",
+                "Variables & constants",
+                "let/const, optional annotations, block scope and shadowing.",
+              ],
+              [
+                "/docs#types",
+                "Types & operators",
+                "i64, f64, string, bool, [T; N] arrays, references — and casts.",
+              ],
+              [
+                "/docs#functions",
+                "Functions",
+                "Typed parameters and returns, recursion, say, and calling conventions.",
+              ],
+              [
+                "/docs#structs",
+                "Structs, enums & match",
+                "Records, unit enums, exhaustive matching with a wildcard arm.",
+              ],
+              [
+                "/docs#methods",
+                "Methods & impl blocks",
+                "self / &self / &mut self receivers, Person.new(…), array methods like sort and rotate.",
+              ],
+              [
+                "/docs#ownership",
+                "Ownership & borrowing",
+                "Moves, &T / &mut T, non-lexical regions — the checked core of the language.",
+              ],
+              [
+                "/docs#generics",
+                "Generics, Option & Result",
+                "Monomorphized generics and null-free error handling with some/none/ok/err.",
+              ],
+              [
+                "/docs#concurrency",
+                "Concurrency",
+                "spawn, typed channels, dup and join — with no references across threads.",
+              ],
+            ].map(([to, title, body]) => (
+              <Link
+                key={to}
+                className="card"
+                to={to}
+                style={{ textDecoration: "none", color: "inherit" }}
+              >
+                <h3>{title} →</h3>
+                <p>{body}</p>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="block" id="roadmap">
+        <div className="wrap">
+          <h2>Where Krypton goes next</h2>
+          <p className="sub">
+            Milestones are ordered by dependency. Completed stages are
+            shipped and tested end-to-end (check → run → native execution);
+            the rest is the honest backlog.
+          </p>
+          <div className="grid">
+            <div className="card">
+              <h3>✓ Shipped — drop flags &amp; release optimisation</h3>
+              <p>
+                Conditionally consumed values are destroyed exactly once on
+                every path, and <code>--opt release</code> optimises through
+                the verified KIR before native codegen.
+              </p>
+            </div>
+            <div className="card">
+              <h3>✓ Shipped — methods &amp; array methods</h3>
+              <p>
+                <code>impl</code> blocks for structs and enums, plus built-in
+                array methods (<code>sort</code>, <code>join</code>,{" "}
+                <code>sum</code>, the invented <code>rotate</code>) — all
+                desugared to plain calls the backends already understand.
+              </p>
+            </div>
+            <div className="card">
+              <h3>Next — Vec, Map &amp; byte buffers</h3>
+              <p>
+                Dynamic collections and byte buffers, plus string channels —
+                the foundation everything downstream builds on.
+              </p>
+            </div>
+            <div className="card">
+              <h3>Then — closures, iterators &amp; <code>for</code></h3>
+              <p>
+                First-class functions with captures, iteration protocols,{" "}
+                <code>for</code> loops, and the <code>?</code> operator for
+                unwrapping <code>Option</code>/<code>Result</code> in place.
+              </p>
+            </div>
+            <div className="card">
+              <h3>Then — stdlib modules behind <code>needs</code></h3>
+              <p>
+                <code>io</code>/<code>fs</code>/<code>time</code> modules whose
+                effects are declared with capability clauses and granted by
+                the CLI — where <code>needs {"{ … }"}</code> really pays off.
+              </p>
+            </div>
+            <div className="card">
+              <h3>Later — WebAssembly target</h3>
+              <p>
+                A WASM backend from the same verified KIR — the platform
+                story that then carries smart contracts.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section className="block" id="install">
         <div className="wrap install-box">
           <h2 style={{ textAlign: "center" }}>Build your first program</h2>
@@ -387,7 +530,7 @@ export default function Landing() {
             <h3>Honest status</h3>
             <ul>
               <li>
-                Krypton is a working vertical slice (260 tests, CI-verified
+                Krypton is a working vertical slice (293 tests, CI-verified
                 native C + LLVM), <b>not yet a production language</b>.
                 Semantics that differ between engines are documented, never
                 hidden.

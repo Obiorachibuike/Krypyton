@@ -467,9 +467,11 @@ export default function Docs() {
           </table>
           <p>
             Integer literals are decimal; floats support an exponent (
-            <code>1e3</code>, <code>2.5e-2</code>). There is no implicit numeric
-            conversion — mixing <code>i64</code> and <code>f64</code> requires
-            an explicit cast (next section).
+            <code>1e3</code>, <code>2.5e-2</code>). In arithmetic, an{" "}
+            <code>i64</code> mixed with an <code>f64</code> promotes to{" "}
+            <code>f64</code>; but assignment, arguments, and returns never
+            convert implicitly — there you write an explicit cast (next
+            section).
           </p>
         </section>
         <section className="doc-sec" id="operators">
@@ -484,13 +486,17 @@ export default function Docs() {
           <CodeCard
             title="operators.kr"
             code={
-              "say 7 + 2;      # 9\nsay 7 / 2;      # 3   (integer division)\nsay 7 % 2;      # 1\nsay 7.0 / 2;    # ??? float needs a cast (error!)\nsay 1 + 2.5;    # ??? mixed types (error!)"
+              "say 7 + 2;      # 9\nsay 7 / 2;      # 3   (integer division)\nsay 7 % 2;      # 1\nsay 7.0 / 2;    # 3.5 — i64/f64 mix promotes to f64\nsay 1 + 2.5;    # 3.5"
             }
-            output={"9\n3\n1"}
+            output={"9\n3\n1\n3.5\n3.5"}
           />
           <p>
-            Right — those last two are compile errors (KRY3002/KRY3004 family).
-            Krypton never converts implicitly; you write the cast.{" "}
+            The last two lines mix <code>i64</code> and <code>f64</code> — in
+            arithmetic the <code>i64</code> side promotes to <code>f64</code>{" "}
+            (LANGUAGE-SPEC §10). Promotion stops at statement boundaries
+            though: assigning, passing, or returning an <code>i64</code> where
+            an <code>f64</code> is expected is a compile error (KRY3004 /
+            KRY3008). For deliberate conversions, you write the cast.{" "}
             <code>i64(x)</code> truncates toward zero, <code>f64(x)</code>{" "}
             converts exactly for in-range values:
           </p>
@@ -1072,12 +1078,13 @@ export default function Docs() {
             code={'import "mathlib.kr";\n\nsay double(21);'}
             output={"42"}
           />
+          <p>with <code>mathlib.kr</code> containing just the imported function:</p>
+          <CodeCard
+            title="mathlib.kr"
+            code={"fn double(x: i64) -> i64 { return x * 2; }"}
+          />
           <p>
-            with <code>mathlib.kr</code> containing{" "}
-            <code>
-              fn double(x: i64) -&gt; i64 {"{"} return x * 2; {"}"}
-            </code>
-            . There is no central registry yet — dependencies are local paths
+            There is no central registry yet — dependencies are local paths
             only (see <a href="#limitations">Limitations</a>).
           </p>
         </section>
@@ -1145,7 +1152,9 @@ export default function Docs() {
               </td>
               <td>cast</td>
               <td>
-                The only numeric conversions. No implicit conversions anywhere.
+                The only <b>explicit</b> numeric conversions. (Mixed i64/f64
+                arithmetic promotes to f64; assignment, arguments, and returns
+                never convert implicitly.)
               </td>
             </tr>
             <tr>
