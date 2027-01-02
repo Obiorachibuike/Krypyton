@@ -27,19 +27,21 @@ target design (profiles, architectures, staged milestones), see
    rejections; spawn transfer rules (no cross-thread references).
    Stage 3: deterministic destruction of owned string/struct/array
    values (`drop(x)`, KRY4015; `owned` strings in both native
-   backends; KIR exactly-once drops). Remaining: runtime drop
-   flags (conditionally consumed values currently leak on untaken
-   paths), channel/spawn-pack freeing, reference struct fields,
-   closures over borrows.
+   backends; KIR exactly-once drops). Stage 6a: runtime drop
+   flags — conditionally consumed values are destroyed exactly
+   once on every path. Remaining: channel/spawn-pack freeing,
+   reference struct fields, closures over borrows.
 5. **Typed IR + optimisation** — ✅ Stage 2: KIR (`src/kir.ts`) with
    verifier, release optimiser (constant folding/CSE/DCE), text
    dump (`emit-kir`), and the KRY0002 gate on `emitC`/`emitLLVM`.
    Stage 5: both native backends generate *from* KIR
    (`src/kirC.ts`, `src/kirLLVM.ts`); KIR carries refinement
    checks (`checkrange`). Legacy AST generators deleted after CI
-   native LLVM confirmed the KIR emitter. Next: liveness
-   analyses and native-output DCE (release mode through KIR),
-   removing the legacy generators.
+   native LLVM confirmed the KIR emitter. Stage 6a: `--opt
+   release` now runs the KIR optimiser (fold/CSE/DCE,
+   re-verified) before native code generation, and the legacy
+   generators were deleted. Next: liveness-based passes (e.g.
+   mem2reg-style slot promotion).
 6. **LLVM backend** — 🔶 v0.2 emitter natively verified in GitHub
    Actions (run 53008822582, Ubuntu + Clang); v0.3 struct/enum/
    reference lowering awaits CI re-verification. Remaining:

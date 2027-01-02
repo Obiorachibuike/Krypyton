@@ -171,11 +171,11 @@ say *s + *m;
   rather than view, so dropping the source cannot dangle the
   result). Destruction is idempotent in native code (dropped
   strings are zeroed), and the KIR verifier proves exactly-once
-  statically. Two limits remain: a value consumed on only some
-  falling-through paths is destroyed on those paths and leaks on
-  the others (no runtime drop flags yet — consume on every path
-  for guaranteed destruction), and channels/spawn argument packs
-  are still never freed. Transient subexpression temporaries
+  statically. One limit remains in this area: channels/spawn
+  argument packs are still never freed. (Values consumed on only
+  some falling-through paths are destroyed exactly once on every
+  path: each owned slot carries a Stage 6a runtime drop flag that
+  guards its drops.) Transient subexpression temporaries
   nested inside larger expressions are not yet destroyed natively
   (statement-level temporaries — `say` values, discarded call
   results — are). `interpretWithStats()` counts destructions in
@@ -211,9 +211,10 @@ at compile time with stable error codes (KRY4xxx).
 
 This is a sound and useful discipline, **not** Rust-level memory
 safety: deterministic destruction covers owned string/struct/array
-values but channels and spawn packs still leak natively, a value
-consumed on only some paths leaks on the others (no drop flags),
-control-flow merging is conservative, interpreter/native numeric
+values but channels and spawn packs still leak natively,
+control-flow merging is conservative (the checker still forbids
+use after a possible move even though destruction is exact),
+interpreter/native numeric
 divergences remain (see LANGUAGE-SPEC.md §10), and the LLVM backend
 does not yet support concurrency (KRY3102). Stronger claims wait
 for those milestones, with tests.

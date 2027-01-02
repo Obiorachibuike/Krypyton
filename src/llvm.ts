@@ -1,6 +1,6 @@
 import { Program } from "./ast";
 import { checkProgram, isMutableRefType } from "./semantic";
-import { assertKirVerified, lowerToKir } from "./kir";
+import { lowerCheckedKir } from "./kir";
 import { emitLLVMFromKir } from "./kirLLVM";
 
 /**
@@ -8,10 +8,16 @@ import { emitLLVMFromKir } from "./kirLLVM";
  * from the verified KIR module (src/kirLLVM.ts); this module keeps
  * the check + KRY0002 gate. See BACKENDS.md.
  */
-export function emitLLVM(program: Program, profile: "minimal" | "standard" = "standard"): string {
+export function emitLLVM(
+  program: Program,
+  profile: "minimal" | "standard" = "standard",
+  optimization: "debug" | "release" = "debug",
+): string {
   checkProgram(program, { runtimeProfile: profile });
-  assertKirVerified(program); // KIR gate: invalid IR never reaches codegen (KRY0002)
-  return emitLLVMFromKir(lowerToKir(program), profile);
+  // KIR gate: invalid IR never reaches codegen (KRY0002). `release`
+  // additionally runs the KIR optimiser (and re-verifies) before IR
+  // generation; Clang -O2 finishes the job at build time.
+  return emitLLVMFromKir(lowerCheckedKir(program, optimization), profile);
 }
 
 // Re-exported for callers that used the old type map name.

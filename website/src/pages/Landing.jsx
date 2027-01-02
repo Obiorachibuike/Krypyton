@@ -383,9 +383,9 @@ export default function Landing() {
                 Cranelift backend is a frozen protocol with a scaffold helper.
               </li>
               <li>
-                Destruction is deterministic for strings/structs/arrays, but
-                values consumed on only some paths can still leak (runtime drop
-                flags are planned).
+                Destruction is deterministic for strings/structs/arrays —
+                runtime drop flags destroy conditionally consumed values
+                exactly once on every path.
               </li>
             </ul>
             <p style={{ margin: "16px 0 0" }}>

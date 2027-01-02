@@ -237,9 +237,10 @@ zip and the repo could not be built or tested as checked out.
   merges are static and identical in all engines (checker
   `movedAfter` annotations drive the interpreter; snapshot/merge
   discipline drives C/LLVM/KIR): consumed on some falling paths
-  only ⇒ destroyed there, leaked elsewhere. Channels/spawn packs
-  still leak; nested-expression temporaries are a documented
-  remaining native leak.
+  only ⇒ destroyed exactly once on every path (Stage 6a runtime
+  drop flags; Stage 3 originally leaked on untaken paths).
+  Channels/spawn packs still leak; nested-expression temporaries
+  are a documented remaining native leak.
 - **Verified (2026-12-31, this branch)**: `tests/kir.test.cjs`,
   `tests/destruction.test.cjs` (interpreter counts, checker
   KRY4001/KRY4015, KIR exactly-once incl. duplicated-drop rejection,
@@ -379,11 +380,11 @@ zip and the repo could not be built or tested as checked out.
 
 ## Known limitations (do not paper over these)
 
-1. **Destruction is partial.** Owned string/struct/array values are
-   destroyed deterministically in all engines (Stage 3). Still
-   leaking: channels and spawn argument packs natively; values
-   consumed on only some falling-through paths leak on the others
-   (no runtime drop flags); transient subexpression temporaries
+1. **Destruction is mostly exact.** Owned string/struct/array values are
+   destroyed deterministically in all engines (Stage 3), and Stage
+   6a runtime drop flags destroy conditionally consumed values
+   exactly once on every path. Still leaking: channels and spawn
+   argument packs natively; transient subexpression temporaries
    nested inside larger expressions natively. No Rust-level
    memory-safety claim is made while these remain.
 2. Borrowing is deliberately narrower than Rust's: no reference

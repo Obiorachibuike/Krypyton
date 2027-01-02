@@ -188,8 +188,8 @@ CHANGELOG.md).
   run on a machine that has them.
 
 Do not claim Rust-level memory safety or performance for Krypton:
-deterministic destruction covers owned string/struct/array values,
-but channels and spawn packs still leak natively and values
-consumed on only some paths leak on the others (see
-OWNERSHIP-AND-BORROWING.md); and no comparative Rust/C/Go benchmark
-has been run yet.
+deterministic destruction covers owned string/struct/array values
+(runtime drop flags destroy conditionally consumed values exactly
+once on every path), but channels and spawn packs still leak
+natively (see OWNERSHIP-AND-BORROWING.md); and no comparative
+Rust/C/Go benchmark has been run yet.

@@ -775,9 +775,10 @@ export default function Docs() {
           <p>
             Concatenation results are owned (<code>owned = 1</code> in the
             runtime representation); literals are not, and dropping them is a
-            no-op in native code. Known limits: values consumed on only some
-            control-flow paths leak on the others (runtime drop flags are
-            planned), and channels/spawn packs aren't freed natively yet.
+            no-op in native code. Values consumed on only some control-flow
+            paths are destroyed exactly once on every path (Stage 6a runtime
+            drop flags guard each drop). Known limit: channels/spawn packs
+            aren't freed natively yet.
           </p>
         </section>
         <section className="doc-sec" id="generics">
@@ -1507,10 +1508,11 @@ export default function Docs() {
               <code>Vec</code>/<code>Map</code>), no string channels.
             </li>
             <li>
-              <b>Destruction is partial:</b> values consumed on only some paths
-              leak on others (runtime drop flags planned); channels/spawn packs
-              aren't freed natively; transient temporaries nested in expressions
-              aren't fully destroyed natively.
+              <b>Destruction is mostly exact:</b> runtime drop flags destroy
+              conditionally consumed values exactly once on every path;
+              channels/spawn packs aren't freed natively yet, and transient
+              temporaries nested in expressions aren't fully destroyed
+              natively.
             </li>
             <li>
               <b>Borrowing is narrower than Rust's:</b> no reference struct
@@ -1539,10 +1541,11 @@ export default function Docs() {
             </li>
           </ul>
           <p>
-            Planned next, in order: runtime drop flags + release optimisation
-            through KIR → dynamic collections + string channels →
-            closures/iterators → stdlib modules behind <code>needs</code> →
-            WebAssembly target. Track progress in the repo's{" "}
+            Recently done (Stage 6a): runtime drop flags + release
+            optimisation through KIR. Planned next, in order: dynamic
+            collections + string channels → closures/iterators → stdlib
+            modules behind <code>needs</code> → WebAssembly target. Track
+            progress in the repo's{" "}
             <a
               href="https://github.com/Obiorachibuike/Krypyton/blob/main/ROADMAP.md"
               target="_blank"

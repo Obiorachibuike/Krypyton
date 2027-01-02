@@ -36,7 +36,7 @@ for fixed-size arrays):
   `recv`, `join`, and `dup` fail emission with **KRY3102** (use
   `--backend c`). This is a deliberate, loud rejection rather than
   silently wrong IR.
-- Optimisation flags: `--opt debug` → `-O0`, `--opt release` → `-O2`.
+- Optimisation flags: `--opt debug` → unoptimised KIR + `-O0`; `--opt release` → optimised KIR (constant folding/CSE/DCE, re-verified) + `-O2` (Stage 6a).
   No debug-info emission yet (planned).
 
 ## C backend specifics
@@ -67,6 +67,8 @@ for fixed-size arrays):
   CLI always links `-pthread` for C builds. Channels and spawn
   argument packs are never freed (leaked); string allocations are
   freed deterministically (Stage 3, `owned` flag + `kr_drop_string`).
+  Conditionally consumed values are destroyed exactly once on every
+  path via per-slot runtime drop flags (Stage 6a).
   `dup` is therefore a plain pointer copy.
 - **Minimal profile**: generated C declares no `kr_sha256_hex` and
   the CLI does not link `runtime/krypton_runtime.c`; `min`/`max`/

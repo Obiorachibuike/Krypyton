@@ -292,17 +292,24 @@ class Interpreter {
     }
   }
 
-  /** Apply the checker's static branch merge: variables moved on at
-   *  least one falling-through path of a just-executed if/while/match
-   *  are consumed afterwards, without counting a destruction for
-   *  paths that did not take them (matching the native backends'
-   *  static ownership merges exactly). Only runs on normal
+  /** Apply the checker's static branch merge after an executed
+   *  if/while/match: variables moved on at least one falling-through
+   *  path are consumed afterwards. Dynamically (Stage 6a): if the
+   *  executed path moved the variable, its entry is already
+   *  tombstoned and the new owner destroys the value; if it did
+   *  not, the value is still owned here and must be destroyed
+   *  exactly once at the merge (the checker forbids later use, so
+   *  nothing can observe the earlier destruction). This mirrors
+   *  the native backends' runtime drop flags. Only runs on normal
    *  completion; returns/errors unwind past it. */
   private applyMovedAfter(names: string[] | undefined): void {
     if (!names) return;
     for (const name of names) {
       const scope = this.scopeOf(name);
-      if (scope.has(name)) scope.set(name, MOVED_VALUE);
+      const tv = scope.get(name);
+      if (!tv || tv.type === "moved") continue; // moved here: new owner destroys it
+      if (!tv.type.startsWith("&")) this.dropValue(tv); // still owned here: destroy now
+      scope.set(name, MOVED_VALUE);
     }
   }
 
